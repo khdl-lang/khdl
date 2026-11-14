@@ -1747,7 +1747,7 @@ impl FlowHardwareBranch<'_> {
 }
 
 struct MergeContents {
-    /// only set if one of the branches is [BranchContent::AssignedBranch]
+    /// only set if one of the branches is [BranchContent::AssignedParent]
     parent: Option<Spanned<VariableValue>>,
     branches: Vec<BranchContent>,
 }
@@ -1879,8 +1879,8 @@ fn merge_branch_variable(
                     VariableNotFullyAssigned::Undefined => BranchContent::Undefined,
                     VariableNotFullyAssigned::NotYetAssigned | VariableNotFullyAssigned::PartiallyAssigned => {
                         // we know the variable is partially assigned, otherwise merging would never have started
-                        let contente = VariableContent::NotFullyAssigned(VariableNotFullyAssigned::PartiallyAssigned);
-                        return Ok(contente);
+                        let content = VariableContent::NotFullyAssigned(VariableNotFullyAssigned::PartiallyAssigned);
+                        return Ok(content);
                     }
                 }
             }
