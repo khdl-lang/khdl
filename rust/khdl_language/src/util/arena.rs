@@ -349,7 +349,7 @@ impl Hash for Idx {
 
 impl RandomCheck {
     pub fn new() -> Self {
-        Self(DebugOnly::new(|| rand::random()))
+        Self(DebugOnly::new(rand::random))
     }
 }
 
