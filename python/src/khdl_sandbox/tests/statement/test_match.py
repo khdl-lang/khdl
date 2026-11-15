@@ -201,3 +201,55 @@ def test_match_exhaustive_comb_driver(tmp_dir: Path):
         inst.ports.x = x
         inst.step(1)
         assert inst.ports.y == x + 1
+
+
+def test_match_wildcard_implication_bool():
+    src = """
+    module top ports(x: in async bool) {
+        comb {
+            match (x) {
+                _ => { if (!x) { const { assert(false); } } }
+            }
+        }
+    }
+    """
+    with diag_error("assertion failed"):
+        _ = compile_custom(src).resolve_module("top.top")
+
+    src = """
+    module top ports(x: in async bool) {
+        comb {
+            match (x) {
+                false => {}
+                _ => { if (!x) { const { assert(false); } } }
+            }
+        }
+    }
+    """
+    _ = compile_custom(src).resolve_module("top.top")
+
+
+def test_match_wildcard_implication_int():
+    src = """
+    module top ports(x: in async int(0..8)) {
+        comb {
+            match (x) {
+                _ => { val v: int(0..4, 6..8) = x; }
+            }
+        }
+    }
+    """
+    with diag_error("type mismatch"):
+        _ = compile_custom(src).resolve_module("top.top")
+
+    src = """
+    module top ports(x: in async int(0..8)) {
+        comb {
+            match (x) {
+                in 4..6 => {}
+                _ => { val v: int(0..4, 6..8) = x; }
+            }
+        }
+    }
+    """
+    _ = compile_custom(src).resolve_module("top.top")

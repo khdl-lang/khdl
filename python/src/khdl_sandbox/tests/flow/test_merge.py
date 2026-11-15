@@ -277,6 +277,23 @@ def test_merge_split_hardware_parent(tmp_dir: Path):
             e.eval_assert([c, (x, False), 7], 7 if c else x)
 
 
+def test_merge_implications_no_blowup(tmp_dir: Path):
+    # this was a bug at some point:
+    #   joining implications took the cross product of both sides without deduplication,
+    #   causing exponential blowup in certain cases
+    src = """
+    var b = a0 && a0 && a0 && a0 && a0;
+    for (_ in 0..3) {
+        if (a1) { b = b; }
+    }
+    return b;
+    """
+    e = compare_body(["bool", "bool"], "bool", src, tmp_dir)
+    for x in [False, True]:
+        for c in [False, True]:
+            e.eval_assert([x, c], x)
+
+
 def test_merge_partially_assigned():
     src = """
     module top ports(c: in async bool) {

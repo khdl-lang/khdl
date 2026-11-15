@@ -3,9 +3,9 @@ use crate::front::compile::CompileItemContext;
 use crate::front::diagnostic::{DiagResult, DiagnosticError};
 use crate::front::domain::ValueDomain;
 use crate::front::expression::NamedOrValue;
-use crate::front::flow::{Flow, FlowKind, ImplicationContradiction};
+use crate::front::flow::{Flow, FlowKind};
 use crate::front::function::{CallArgs, Param, error_missing_argument};
-use crate::front::implication::ValueWithImplications;
+use crate::front::implication::{Contradiction, ValueWithImplications};
 use crate::front::module_header::interface_array_shape;
 use crate::front::scope::{NamedValue, Scope};
 use crate::front::signal::SignalOrVariable;
@@ -285,10 +285,10 @@ impl CompileItemContext<'_, '_> {
                 };
 
                 // add implications
-                for implication in cond.implications.if_true {
+                for implication in cond.implications.get(true) {
                     match flow.add_implication(expr_span, implication)? {
                         Ok(()) => {}
-                        Err(ImplicationContradiction) => {
+                        Err(Contradiction) => {
                             return Err(diags.report_error_simple(
                                 "contradiction due to assume",
                                 expr_span,

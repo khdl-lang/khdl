@@ -138,33 +138,94 @@ def test_implied_type_int_int():
 
 
 def test_implied_type_operators():
-    # TODO make these stricter once we have better range analysis for composite conditions
-    check_unary_cond("0..8", "2 <= p && p < 6", "2..6", "0..8")
-    check_unary_cond("0..8", "p < 2 || 6 <= p", "0..8", "2..6")
+    check_unary_cond("0..8", "2 <= p && p < 6", "2..6", "0..2, 6..8")
+    check_unary_cond("0..8", "p < 2 || 6 <= p", "0..2, 6..8", "2..6")
     check_unary_cond("0..8", "2 <= p ^^ p < 6", "0..8", "0..8")
     check_unary_cond("0..8", "!(2 <= p)", "0..2", "2..8")
 
 
-def check_unary_cond(ty: str, cond: str, ty_true: str, ty_false: str):
+def test_implied_contradiction_compare():
+    # comparisons that are always true or false become compile-time constants
+    check_unary_cond("0..8", "p < 0", None, "0..8")
+    check_unary_cond("0..8", "p >= 8", None, "0..8")
+    check_unary_cond("0..8", "p == 10", None, "0..8")
+    check_unary_cond("0..8", "p != 10", "0..8", None)
+    check_unary_cond("3..4", "p == 3", "3..4", None)
+    check_unary_cond("3..4", "p < p", None, "3..4")
+
+
+def test_implied_de_morgan():
+    # both forms of de morgan's laws should result in the same implications
+    ty_base = "0..8"
+    cases = [
+        # normal cases
+        ("!(2 <= p && p < 6)", "!(2 <= p) || !(p < 6)", "0..2, 6..8", "2..6"),
+        ("!(p < 2 || 6 <= p)", "!(p < 2) && !(6 <= p)", "2..6", "0..2, 6..8"),
+        # contradictions, these become compile-time constants
+        ("!(p < 2 && p > 5)", "!(p < 2) || !(p > 5)", "0..8", None),
+        ("!(p < 6 || p > 1)", "!(p < 6) && !(p > 1)", None, "0..8"),
+    ]
+    for a, b, ty_true, ty_false in cases:
+        check_unary_cond(ty_base, a, ty_true, ty_false)
+        check_unary_cond(ty_base, b, ty_true, ty_false)
+
+
+def test_implied_never_widens():
+    # equality implies both values are in the intersection of both ranges, this should never widen the types,
+    #   including when combined with other implications over multiple levels
+    def case(ty_a: str, ty_b: str, conds: list[str], expected: tuple[str, str] | None):
+        body = "const { print(type(a)); print(type(b)); }"
+        for cond in reversed(conds):
+            body = f"if ({cond}) {{ {body} }}"
+
+        src = f"""
+        module top ports(a: in async int({ty_a}), b: in async int({ty_b})) {{
+            comb {{ {body} }}
+        }}
+        """
+        c = compile_custom(src)
+        with c.capture_prints() as cap:
+            _ = c.resolve("top.top")
+        assert cap.prints == ([] if expected is None else [f"int({t})\n" for t in expected])
+
+    # single level
+    case("0..4", "2..8", ["a == b"], ("2..4", "2..4"))
+    case("0..4", "0..100", ["a == b"], ("0..4", "0..4"))
+    case("0..100", "0..4", ["a == b"], ("0..4", "0..4"))
+    case("0..4", "10..20", ["a == b"], None)
+
+    # multiple levels, in both orders
+    case("0..4", "2..8", ["a == b", "a < 3"], ("2..3", "2..4"))
+    case("0..4", "2..8", ["a < 3", "a == b"], ("2..3", "2..3"))
+    case("0..4", "0..100", ["a == b", "b >= 2", "a != 3"], ("0..3", "2..4"))
+
+
+def check_unary_cond(ty: str, cond: str, ty_true: str | None, ty_false: str | None):
     src = f"""
     module top ports(p: in async int({ty})) {{
         comb {{
             const {{ print(type(p)); }}
             if ({cond}) {{
                 val v = p;
-                const {{ print(type(v)); }}            
+                const {{ print("true: {{type(v)}}"); }}            
             }} else {{
                 val v = p;
-                const {{ print(type(v)); }}
+                const {{ print("false: {{type(v)}}"); }}
             }}
         }}
     }}
     """
 
+    expected = [f"int({ty})\n"]
+    if ty_true is not None:
+        expected.append(f"true: int({ty_true})\n")
+    if ty_false is not None:
+        expected.append(f"false: int({ty_false})\n")
+
     c = compile_custom(src)
     with c.capture_prints() as cap:
         _ = c.resolve("top.top")
-    assert cap.prints == [f"int({ty})\n", f"int({ty_true})\n", f"int({ty_false})\n"]
+    assert cap.prints == expected
 
 
 def check_binary_cond(ty_a: str, ty_b: str, cond: str, ty_true_a: str, ty_false_a: str):

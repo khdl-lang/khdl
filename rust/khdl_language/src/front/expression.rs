@@ -8,7 +8,9 @@ use crate::front::diagnostic::{DiagError, DiagResult, DiagnosticError, Diagnosti
 use crate::front::domain::{DomainSignal, ValueDomain};
 use crate::front::flow::ValueVersion;
 use crate::front::function::{AstArgs, CallArgs, Param, require_compile_arg};
-use crate::front::implication::{BoolImplications, HardwareValueWithImplications, Implication, ValueWithImplications};
+use crate::front::implication::{
+    BoolImplications, Contradiction, HardwareValueWithImplications, Implication, ValueWithImplications,
+};
 use crate::front::item::{ElaboratedInterface, ElaboratedInterfaceView, ElaboratedModule};
 use crate::front::scope::{CapturedValue, NamedValue, Scope, ScopeKey, ScopedEntry};
 use crate::front::signal::{Interface, Polarized, Port, Signal, SignalOrVariable};
@@ -33,7 +35,7 @@ use crate::syntax::ast::{
 };
 use crate::syntax::pos::{HasSpan, Span, Spanned};
 use crate::util::big_int::{AnyInt, BigInt, BigUint, IsZero};
-use crate::util::data::{VecExt, vec_concat};
+use crate::util::data::VecExt;
 use std::collections::VecDeque;
 
 use crate::front::exit::ExitStack;
@@ -2686,9 +2688,19 @@ pub fn eval_binary_bool_typed(
         }
 
         // full hardware
-        // TODO these could be improved for multi-integer ranges,
-        //   we actually need to join/intersect allowed ranges per version
         (MaybeCompile::Hardware(left), MaybeCompile::Hardware(right)) => {
+            let implications = match op {
+                IrBoolBinaryOp::And => match left.implications.and(&right.implications) {
+                    Ok(implications) => implications,
+                    Err(Contradiction) => return MaybeCompile::Compile(false),
+                },
+                IrBoolBinaryOp::Or => match left.implications.or(&right.implications) {
+                    Ok(implications) => implications,
+                    Err(Contradiction) => return MaybeCompile::Compile(true),
+                },
+                IrBoolBinaryOp::Xor => BoolImplications::NONE,
+            };
+
             let expr = HardwareValue {
                 ty: TypeBool,
                 domain: left.value.domain.join(right.value.domain),
@@ -2697,18 +2709,6 @@ pub fn eval_binary_bool_typed(
                     left.value.expr,
                     right.value.expr,
                 )),
-            };
-
-            let implications = match op {
-                IrBoolBinaryOp::And => BoolImplications {
-                    if_true: vec_concat([left.implications.if_true, right.implications.if_true]),
-                    if_false: vec![],
-                },
-                IrBoolBinaryOp::Or => BoolImplications {
-                    if_true: vec![],
-                    if_false: vec_concat([left.implications.if_false, right.implications.if_false]),
-                },
-                IrBoolBinaryOp::Xor => BoolImplications::NONE,
             };
 
             MaybeCompile::Hardware(HardwareValueWithImplications {
@@ -2739,7 +2739,7 @@ fn build_unary_bool_gate(
                 expr: large.push_expr(IrExpressionLarge::BoolNot(value.value.expr)),
             },
             version: None,
-            implications: value.implications.invert(),
+            implications: value.implications.not(),
         }),
     }
 }
@@ -3126,10 +3126,10 @@ fn eval_binary_int_compare(
     let left_int = left_int?;
     let right_int = right_int?;
 
-    // TODO spans are getting unnecessarily complicated, eg. why does this try to propagate spans?
     match pair_compile_int(left_int, right_int) {
         MaybeCompile::Compile((left, right)) => Ok(MaybeCompile::Compile(op.eval(&left, &right))),
         MaybeCompile::Hardware((left_int, right_int)) => {
+            // build implications
             let lv = match left.inner {
                 ValueWithImplications::Simple(_) | ValueWithImplications::Compound(_) => None,
                 ValueWithImplications::Hardware(v) => v.version,
@@ -3139,18 +3139,25 @@ fn eval_binary_int_compare(
                 ValueWithImplications::Hardware(v) => v.version,
             };
 
-            // TODO warning if the result is always true/false (depending on the ranges)
-            //   or maybe just return a compile-time value again?
-            // build implications
-            let lr = left_int.ty.enclosing();
-            let rr = right_int.ty.enclosing();
+            let lr = left_int.ty;
+            let rr = right_int.ty;
+            let le = lr.enclosing();
+            let re = rr.enclosing();
+
             let implications = match op {
-                IrIntCompareOp::Lt => implications_lt(false, lv, lr, rv, rr),
-                IrIntCompareOp::Lte => implications_lt(true, lv, lr, rv, rr),
-                IrIntCompareOp::Gt => implications_lt(false, rv, rr, lv, lr),
-                IrIntCompareOp::Gte => implications_lt(true, rv, rr, lv, lr),
-                IrIntCompareOp::Eq => implications_eq(lv, lr, rv, rr),
-                IrIntCompareOp::Neq => implications_eq(lv, lr, rv, rr).invert(),
+                IrIntCompareOp::Lt => implications_compare(true, false, lv, le, rv, re),
+                IrIntCompareOp::Lte => implications_compare(true, true, lv, le, rv, re),
+                IrIntCompareOp::Gt => implications_compare(false, false, lv, le, rv, re),
+                IrIntCompareOp::Gte => implications_compare(false, true, lv, le, rv, re),
+                IrIntCompareOp::Eq => implications_equality(lv, lr, rv, rr),
+                IrIntCompareOp::Neq => match implications_equality(lv, lr, rv, rr) {
+                    Ok(x) => Ok(x.not()),
+                    Err(x) => Err(!x),
+                },
+            };
+            let implications = match implications {
+                Ok(implications) => implications,
+                Err(result) => return Ok(MaybeCompile::Compile(result)),
             };
 
             // build the resulting expression
@@ -3198,41 +3205,46 @@ fn build_binary_int_arithmetic_op(
     }
 }
 
-// TODO move these to the implications module
-// TODO rework implications entirely first
-fn implications_lt(
+// TODO simplify this, we're flipping twice
+fn implications_compare(
+    lt: bool,
     eq: bool,
     left: Option<ValueVersion>,
     left_range: ClosedNonEmptyRange<&BigInt>,
     right: Option<ValueVersion>,
     right_range: ClosedNonEmptyRange<&BigInt>,
-) -> BoolImplications {
-    let mut if_true = vec![];
-    let mut if_false = vec![];
+) -> Result<BoolImplications, bool> {
+    // flip left/right
+    let (lt_left, lt_left_range, lt_right, lt_right_range) = if lt {
+        (left, left_range, right, right_range)
+    } else {
+        (right, right_range, left, left_range)
+    };
 
-    if let Some(left) = left {
-        if_true.push(implication_lt_is(true, eq, left, left_range, right_range));
-        if_false.push(implication_lt_is(false, eq, left, left_range, right_range));
+    let mut result = BoolImplications::NONE;
+    for b in [false, true] {
+        let contra = |_: Contradiction| !b;
+
+        let range_left = implication_lt_range(b, eq, lt_left_range, lt_right_range).map_err(contra)?;
+        let range_right = implication_lt_range(!b, !eq, lt_right_range, lt_left_range).map_err(contra)?;
+
+        for (version, range) in [(lt_left, range_left), (lt_right, range_right)] {
+            if let Some(version) = version {
+                result.push(b, Implication::new_int(version, range)).map_err(contra)?;
+            }
+        }
     }
-
-    #[allow(clippy::nonminimal_bool)]
-    if let Some(right) = right {
-        // flip left/right by inverting the eval and eq flags
-        if_true.push(implication_lt_is(!true, !eq, right, right_range, left_range));
-        if_false.push(implication_lt_is(!false, !eq, right, right_range, left_range));
-    }
-
-    BoolImplications { if_true, if_false }
+    Ok(result)
 }
 
-/// Construct the implication for `left <(=) right == eval`. `eq` indicates whether the comparison is `<` or `<=`.
-fn implication_lt_is(
+/// Construct the range for `left` if `left op right == eval`.
+/// `eq` indicates whether the operation is `<` or `<=`.
+fn implication_lt_range(
     eval: bool,
     eq: bool,
-    left: ValueVersion,
     left_range: ClosedNonEmptyRange<&BigInt>,
     right_range: ClosedNonEmptyRange<&BigInt>,
-) -> Implication {
+) -> Result<ClosedNonEmptyMultiRange<BigInt>, Contradiction> {
     let range = match (eval, eq) {
         // left <= right
         (true, true) => Range {
@@ -3257,37 +3269,41 @@ fn implication_lt_is(
     };
 
     let range = ClosedMultiRange::from(left_range.cloned()).intersect(&MultiRange::from(range));
-    Implication::new_int(left, range)
+    ClosedNonEmptyMultiRange::try_from(range).map_err(|_: RangeEmpty| Contradiction)
 }
 
-fn implications_eq(
+/// Construct the implications that follow from `left == right`.
+fn implications_equality(
     left: Option<ValueVersion>,
-    left_range: ClosedNonEmptyRange<&BigInt>,
+    left_range: ClosedNonEmptyMultiRange<BigInt>,
     right: Option<ValueVersion>,
-    right_range: ClosedNonEmptyRange<&BigInt>,
-) -> BoolImplications {
-    let mut if_true = vec![];
-    let mut if_false = vec![];
+    right_range: ClosedNonEmptyMultiRange<BigInt>,
+) -> Result<BoolImplications, bool> {
+    // compute common range
+    let range_eq = ClosedMultiRange::from(left_range.clone()).intersect(right_range.as_multi_range());
+    let range_eq = ClosedNonEmptyMultiRange::try_from(range_eq).map_err(|_: RangeEmpty| false)?;
 
-    if let Some(left) = left {
-        if_true.push(Implication::new_int(left, ClosedMultiRange::from(right_range.cloned())));
+    let mut result = BoolImplications::NONE;
+    for (version, range, other_range) in [(left, &left_range, &right_range), (right, &right_range, &left_range)] {
+        // equal => both values are in the intersection of both ranges
+        if let Some(version) = version {
+            result
+                .push(true, Implication::new_int(version, range_eq.clone()))
+                .map_err(|_: Contradiction| false)?;
+        }
 
-        if let Some(right_single) = right_range.as_single() {
-            let range = ClosedMultiRange::from(left_range.cloned()).subtract(&MultiRange::single(right_single.clone()));
-            if_false.push(Implication::new_int(left, range));
+        // not equal and other single => value is not that single value
+        if let Some(other_single) = other_range.as_single() {
+            let range_neq = ClosedMultiRange::from(range.clone()).subtract(&MultiRange::single(other_single.clone()));
+            let range_neq = ClosedNonEmptyMultiRange::try_from(range_neq).map_err(|_: RangeEmpty| true)?;
+            if let Some(version) = version {
+                result
+                    .push(false, Implication::new_int(version, range_neq))
+                    .map_err(|_: Contradiction| true)?;
+            }
         }
     }
-
-    if let Some(right) = right {
-        if_true.push(Implication::new_int(right, ClosedMultiRange::from(left_range.cloned())));
-
-        if let Some(left_single) = left_range.as_single() {
-            let range = ClosedMultiRange::from(right_range.cloned()).subtract(&MultiRange::single(left_single.clone()));
-            if_false.push(Implication::new_int(right, range));
-        }
-    }
-
-    BoolImplications { if_true, if_false }
+    Ok(result)
 }
 
 fn array_literal_combine_values(

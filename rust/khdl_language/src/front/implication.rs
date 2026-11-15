@@ -1,5 +1,5 @@
 use crate::front::compile::CompileRefs;
-use crate::front::diagnostic::DiagResult;
+use crate::front::diagnostic::{DiagResult, Diagnostics};
 use crate::front::domain::ValueDomain;
 use crate::front::flow::ValueVersion;
 use crate::front::types::{HardwareType, Type, TypeBool, Typed};
@@ -7,27 +7,33 @@ use crate::front::value::{HardwareValue, MaybeCompile, MixedCompoundValue, Simpl
 use crate::mid::ir::{IrExpression, IrLargeArena};
 use crate::syntax::pos::Span;
 use crate::util::big_int::BigInt;
-use crate::util::range_multi::ClosedMultiRange;
-use itertools::{Itertools, iproduct};
+use crate::util::lattice::LatticeMerge;
+use crate::util::range::RangeEmpty;
+use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange};
+use fnv::FnvBuildHasher;
+use indexmap::IndexMap;
+use indexmap::map::Entry;
 use std::fmt::Debug;
 
+// TODO maybe optimize boolean self-implications, either with dedicated slot or SmallMap
 #[derive(Debug, Clone)]
-pub struct BoolImplications<V = ValueVersion> {
-    pub if_true: Vec<Implication<V>>,
-    pub if_false: Vec<Implication<V>>,
+pub struct BoolImplications {
+    if_true: ImplicationMap,
+    if_false: ImplicationMap,
 }
 
-// TODO rename the concept "implication" to "type narrowing" everywhere
+type ImplicationMap = IndexMap<ValueVersion, ImplicationKind, FnvBuildHasher>;
+
 #[derive(Debug, Clone)]
-pub struct Implication<V = ValueVersion> {
-    pub version: V,
+pub struct Implication {
+    pub version: ValueVersion,
     pub kind: ImplicationKind,
 }
 
 #[derive(Debug, Clone)]
 pub enum ImplicationKind {
     BoolEq(bool),
-    IntIn(ClosedMultiRange<BigInt>),
+    IntIn(ClosedNonEmptyMultiRange<BigInt>),
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -36,6 +42,9 @@ pub enum ImplicationIntOp {
     Lt,
     Gt,
 }
+
+#[derive(Debug, Copy, Clone)]
+pub struct Contradiction;
 
 pub type ValueWithVersion<S = SimpleCompileValue, C = MixedCompoundValue, T = HardwareType, E = IrExpression> =
     Value<S, C, HardwareValueWithVersion<ValueVersion, T, E>>;
@@ -67,49 +76,121 @@ impl<V> HardwareValueWithVersion<V> {
 
 impl BoolImplications {
     pub const NONE: Self = BoolImplications {
-        if_true: vec![],
-        if_false: vec![],
+        if_true: IndexMap::with_hasher(FnvBuildHasher::new()),
+        if_false: IndexMap::with_hasher(FnvBuildHasher::new()),
     };
 
-    pub fn add_bool_self_implications(&mut self, version: ValueVersion) {
-        self.if_true.push(Implication::new_bool(version, true));
-        self.if_false.push(Implication::new_bool(version, false));
+    pub fn push(&mut self, value: bool, implication: Implication) -> Result<(), Contradiction> {
+        let slot = if value { &mut self.if_true } else { &mut self.if_false };
+        branch_push(slot, implication)
     }
 
-    pub fn invert(self) -> Self {
-        Self {
+    pub fn push_bool_self(&mut self, diags: &Diagnostics, span: Span, version: ValueVersion) -> DiagResult {
+        for b in [false, true] {
+            self.push(b, Implication::new_bool(version, b))
+                .map_err(|_: Contradiction| diags.report_error_internal(span, "bool self implication contradiction"))?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn not(self) -> Self {
+        BoolImplications {
             if_true: self.if_false,
             if_false: self.if_true,
         }
     }
 
+    pub fn and(&self, other: &Self) -> Result<Self, Contradiction> {
+        Ok(BoolImplications {
+            if_true: branch_and(&self.if_true, &other.if_true)?,
+            if_false: branch_or(&self.if_false, &other.if_false),
+        })
+    }
+
+    pub fn or(&self, other: &Self) -> Result<Self, Contradiction> {
+        Ok(BoolImplications {
+            if_true: branch_or(&self.if_true, &other.if_true),
+            if_false: branch_and(&self.if_false, &other.if_false)?,
+        })
+    }
+
     pub fn join(&self, other: &Self) -> Self {
-        fn join(a: &[Implication], b: &[Implication]) -> Vec<Implication> {
-            iproduct!(a, b)
-                .filter_map(|(a, b)| {
-                    if a.version != b.version {
-                        return None;
-                    }
-                    let version = a.version;
-
-                    let kind = match (&a.kind, &b.kind) {
-                        (&ImplicationKind::BoolEq(a), &ImplicationKind::BoolEq(b)) if a == b => {
-                            ImplicationKind::BoolEq(a)
-                        }
-                        (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => ImplicationKind::IntIn(a.union(b)),
-                        _ => return None,
-                    };
-
-                    Some(Implication { version, kind })
-                })
-                .collect_vec()
-        }
-
         BoolImplications {
-            if_true: join(&self.if_true, &other.if_true),
-            if_false: join(&self.if_false, &other.if_false),
+            if_true: branch_or(&self.if_true, &other.if_true),
+            if_false: branch_or(&self.if_false, &other.if_false),
         }
     }
+
+    pub fn get(&self, value: bool) -> impl Iterator<Item = Implication> {
+        let slot = if value { &self.if_true } else { &self.if_false };
+        slot.iter().map(|(&version, kind)| Implication {
+            version,
+            kind: kind.clone(),
+        })
+    }
+}
+
+fn branch_push(branch: &mut ImplicationMap, implication: Implication) -> Result<(), Contradiction> {
+    let Implication { version, kind } = implication;
+
+    match branch.entry(version) {
+        Entry::Occupied(mut entry) => match (entry.get(), kind) {
+            (&ImplicationKind::BoolEq(a), ImplicationKind::BoolEq(b)) => {
+                if a == b {
+                    Ok(())
+                } else {
+                    Err(Contradiction)
+                }
+            }
+            (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
+                let result = ClosedMultiRange::from(a.clone()).intersect(b.as_multi_range());
+                match ClosedNonEmptyMultiRange::try_from(result) {
+                    Ok(result) => {
+                        entry.insert(ImplicationKind::IntIn(result));
+                        Ok(())
+                    }
+                    Err(RangeEmpty) => Err(Contradiction),
+                }
+            }
+            _ => Err(Contradiction),
+        },
+        Entry::Vacant(entry) => {
+            entry.insert(kind);
+            Ok(())
+        }
+    }
+}
+
+fn branch_and(a: &ImplicationMap, b: &ImplicationMap) -> Result<ImplicationMap, Contradiction> {
+    let mut result = a.clone();
+    for (&version, kind) in b {
+        branch_push(
+            &mut result,
+            Implication {
+                version,
+                kind: kind.clone(),
+            },
+        )?;
+    }
+    Ok(result)
+}
+
+fn branch_or(a: &ImplicationMap, b: &ImplicationMap) -> ImplicationMap {
+    a.iter()
+        .filter_map(|(&version, a)| {
+            b.get(&version).and_then(|b| {
+                let kind = match (a, b) {
+                    (&ImplicationKind::BoolEq(a), &ImplicationKind::BoolEq(b)) if a == b => ImplicationKind::BoolEq(a),
+                    (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
+                        ImplicationKind::IntIn(a.union(&ClosedMultiRange::from(b.clone())))
+                    }
+                    _ => return None,
+                };
+                Some((version, kind))
+            })
+        })
+        .collect()
 }
 
 impl Implication {
@@ -120,10 +201,35 @@ impl Implication {
         }
     }
 
-    pub fn new_int(value: ValueVersion, range: ClosedMultiRange<BigInt>) -> Self {
+    pub fn new_int(value: ValueVersion, range: ClosedNonEmptyMultiRange<BigInt>) -> Self {
         Self {
             version: value,
             kind: ImplicationKind::IntIn(range),
+        }
+    }
+}
+
+impl ImplicationKind {
+    pub fn ty_hw(&self) -> HardwareType {
+        match self {
+            ImplicationKind::BoolEq(_) => HardwareType::Bool,
+            ImplicationKind::IntIn(range) => HardwareType::Int(range.clone()),
+        }
+    }
+
+    pub fn lattice_merge(self, other: ImplicationKind) -> LatticeMerge<ImplicationKind> {
+        match (self, other) {
+            (ImplicationKind::BoolEq(a), ImplicationKind::BoolEq(b)) => {
+                if a == b {
+                    LatticeMerge::Defined(ImplicationKind::BoolEq(a))
+                } else {
+                    LatticeMerge::Different
+                }
+            }
+            (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
+                LatticeMerge::Defined(ImplicationKind::IntIn(a.union(&ClosedMultiRange::from(b))))
+            }
+            _ => LatticeMerge::Different,
         }
     }
 }

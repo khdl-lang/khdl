@@ -3,8 +3,8 @@ use crate::front::check::{TypeContainsReason, check_type_contains_value, check_t
 use crate::front::compile::{CompileItemContext, CompileShared};
 use crate::front::diagnostic::{DiagResult, DiagnosticError, DiagnosticWarning};
 use crate::front::exit::ExitStack;
-use crate::front::flow::{Flow, FlowHardware, ImplicationContradiction, ValueVersion};
-use crate::front::implication::{HardwareValueWithImplications, Implication, ValueWithImplications};
+use crate::front::flow::{Flow, FlowHardware, ValueVersion};
+use crate::front::implication::{Contradiction, HardwareValueWithImplications, Implication, ValueWithImplications};
 use crate::front::item::{ElaboratedEnum, HardwareChecked};
 use crate::front::scope::{NamedValue, Scope, ScopedEntry};
 use crate::front::string::range_value_string;
@@ -16,8 +16,8 @@ use crate::mid::ir::{
 use crate::syntax::ast::{Block, BlockStatement, MatchBranch, MatchPattern, MatchStatement, MaybeIdentifier};
 use crate::syntax::pos::{HasSpan, Pos, Span, Spanned};
 use crate::util::big_int::BigInt;
-use crate::util::range::{NonEmptyRange, Range};
-use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, MultiRange};
+use crate::util::range::{NonEmptyRange, Range, RangeEmpty};
+use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange, MultiRange};
 use itertools::{Itertools, zip_eq};
 use unwrap_match::unwrap_match;
 
@@ -120,33 +120,35 @@ impl MatchCoverage {
         }
     }
 
-    fn implications_remaining(&self, target_version: Option<ValueVersion>) -> Vec<Implication> {
-        match target_version {
-            None => vec![],
-            Some(target_version) => match self {
-                &MatchCoverage::Bool { rem_false, rem_true } => {
-                    if rem_false && !rem_true {
-                        vec![Implication::new_bool(target_version, false)]
-                    } else if rem_true && !rem_false {
-                        vec![Implication::new_bool(target_version, true)]
-                    } else {
-                        vec![]
-                    }
-                }
-                MatchCoverage::Int { rem_range } => vec![Implication::new_int(target_version, rem_range.clone())],
-                MatchCoverage::Enum { .. } => vec![],
-            },
+    fn any(&self) -> bool {
+        match self.any_and_get_implications(None) {
+            Ok(_) => true,
+            Err(Contradiction) => false,
         }
     }
 
-    fn any(&self) -> bool {
+    fn any_and_get_implications(&self, version: Option<ValueVersion>) -> Result<Option<Implication>, Contradiction> {
         match self {
-            &MatchCoverage::Bool { rem_false, rem_true } => rem_false || rem_true,
-            MatchCoverage::Int { rem_range } => !rem_range.is_empty(),
+            &MatchCoverage::Bool { rem_false, rem_true } => match (rem_false, rem_true) {
+                (true, true) => Ok(None),
+                (true, false) => Ok(version.map(|v| Implication::new_bool(v, false))),
+                (false, true) => Ok(version.map(|v| Implication::new_bool(v, true))),
+                (false, false) => Err(Contradiction),
+            },
+            MatchCoverage::Int { rem_range } => match ClosedNonEmptyMultiRange::try_from(rem_range.clone()) {
+                Ok(range) => Ok(version.map(|v| Implication::new_int(v, range))),
+                Err(RangeEmpty) => Err(Contradiction),
+            },
             MatchCoverage::Enum {
                 target_ty: _,
                 rem_variants,
-            } => rem_variants.iter().any(|&x| x),
+            } => {
+                if rem_variants.iter().any(|&x| x) {
+                    Ok(None)
+                } else {
+                    Err(Contradiction)
+                }
+            }
         }
     }
 
@@ -496,7 +498,7 @@ impl CompileItemContext<'_, '_> {
         let target_domain = Spanned::new(target.span, target_value.value.domain);
 
         // TODO extract function
-        let mut coverage_remaining = match &target_value.value.ty {
+        let mut remaining = match &target_value.value.ty {
             HardwareType::Bool => MatchCoverage::Bool {
                 rem_false: true,
                 rem_true: true,
@@ -554,38 +556,38 @@ impl CompileItemContext<'_, '_> {
 
         for (branch_pattern, branch_block) in branches {
             let matched = match branch_pattern.inner {
-                EvaluatedMatchPattern::Wildcard => {
-                    if !coverage_remaining.any() {
-                        warn_unreachable_branch(branch_pattern.span, &coverage_remaining, None);
+                EvaluatedMatchPattern::Wildcard => match remaining.any_and_get_implications(target_version) {
+                    Ok(implication) => {
+                        remaining.clear();
+                        HardwareBranchMatched {
+                            cond: None,
+                            declare: None,
+                            implications: Vec::from_iter(implication),
+                        }
+                    }
+                    Err(Contradiction) => {
+                        warn_unreachable_branch(branch_pattern.span, &remaining, None);
                         continue;
                     }
-                    let implications = coverage_remaining.implications_remaining(target_version);
-                    coverage_remaining.clear();
-
-                    HardwareBranchMatched {
-                        cond: None,
-                        declare: None,
-                        implications,
+                },
+                EvaluatedMatchPattern::WildcardVal(id) => match remaining.any_and_get_implications(target_version) {
+                    Ok(implication) => {
+                        remaining.clear();
+                        HardwareBranchMatched {
+                            cond: None,
+                            declare: Some(BranchDeclare {
+                                pattern_span: branch_pattern.span,
+                                id,
+                                value: Value::Hardware(target_value.clone()),
+                            }),
+                            implications: Vec::from_iter(implication),
+                        }
                     }
-                }
-                EvaluatedMatchPattern::WildcardVal(id) => {
-                    if !coverage_remaining.any() {
-                        warn_unreachable_branch(branch_pattern.span, &coverage_remaining, None);
+                    Err(Contradiction) => {
+                        warn_unreachable_branch(branch_pattern.span, &remaining, None);
                         continue;
                     }
-                    let implications = coverage_remaining.implications_remaining(target_version);
-                    coverage_remaining.clear();
-
-                    HardwareBranchMatched {
-                        cond: None,
-                        declare: Some(BranchDeclare {
-                            pattern_span: branch_pattern.span,
-                            id,
-                            value: Value::Hardware(target_value.clone()),
-                        }),
-                        implications,
-                    }
-                }
+                },
                 EvaluatedMatchPattern::EqualTo(value) => {
                     check_type_contains_value(
                         refs,
@@ -594,7 +596,7 @@ impl CompileItemContext<'_, '_> {
                         value.as_ref(),
                     )?;
 
-                    let (cond, implications) = match &mut coverage_remaining {
+                    let (cond, implications) = match &mut remaining {
                         MatchCoverage::Bool { rem_false, rem_true } => {
                             let value = unwrap_match!(value.inner, CompileValue::Simple(SimpleCompileValue::Bool(value)) => value);
 
@@ -602,26 +604,18 @@ impl CompileItemContext<'_, '_> {
                             //  Or do the implications already cover that?
                             if value {
                                 if !*rem_true {
-                                    warn_unreachable_branch(
-                                        branch_pattern.span,
-                                        &coverage_remaining,
-                                        Some("true".to_owned()),
-                                    );
+                                    warn_unreachable_branch(branch_pattern.span, &remaining, Some("true".to_owned()));
                                     continue;
                                 }
                                 *rem_true = false;
 
                                 (
                                     target_value.value.expr.clone(),
-                                    target_value.implications.if_true.clone(),
+                                    target_value.implications.get(true).collect_vec(),
                                 )
                             } else {
                                 if !*rem_false {
-                                    warn_unreachable_branch(
-                                        branch_pattern.span,
-                                        &coverage_remaining,
-                                        Some("false".to_owned()),
-                                    );
+                                    warn_unreachable_branch(branch_pattern.span, &remaining, Some("false".to_owned()));
                                     continue;
                                 }
                                 *rem_false = false;
@@ -629,22 +623,22 @@ impl CompileItemContext<'_, '_> {
                                 let cond = self
                                     .large
                                     .push_expr(IrExpressionLarge::BoolNot(target_value.value.expr.clone()));
-                                (cond, target_value.implications.if_false.clone())
+                                (cond, target_value.implications.get(false).collect_vec())
                             }
                         }
                         MatchCoverage::Int { rem_range } => {
                             let value = unwrap_match!(value.inner, CompileValue::Simple(SimpleCompileValue::Int(value)) => value);
 
-                            if !rem_range.contains(&value) {
-                                warn_unreachable_branch(
-                                    branch_pattern.span,
-                                    &coverage_remaining,
-                                    Some(value.to_string()),
-                                );
-                                continue;
-                            }
                             let value_range = MultiRange::from(Range::single(value.clone()));
                             let implied_range = rem_range.intersect(&value_range);
+                            let implied_range = match ClosedNonEmptyMultiRange::try_from(implied_range) {
+                                Ok(implied_range) => implied_range,
+                                Err(RangeEmpty) => {
+                                    warn_unreachable_branch(branch_pattern.span, &remaining, Some(value.to_string()));
+                                    continue;
+                                }
+                            };
+
                             *rem_range = rem_range.subtract(&value_range);
 
                             let cond = self.large.push_expr(IrExpressionLarge::IntCompare(
@@ -671,19 +665,24 @@ impl CompileItemContext<'_, '_> {
                         implications,
                     }
                 }
-                EvaluatedMatchPattern::InRange(range) => match &mut coverage_remaining {
+                EvaluatedMatchPattern::InRange(range) => match &mut remaining {
                     MatchCoverage::Int { rem_range } => {
                         // TODO warn if parts of range already covered
                         // TODO share code with ordinary comparisons?
-                        if rem_range.intersect(&range.inner).is_empty() {
-                            warn_unreachable_branch(
-                                branch_pattern.span,
-                                &coverage_remaining,
-                                Some(format!("in {}", range_value_string(&range.inner))),
-                            );
-                            continue;
-                        }
+
                         let implied_range = rem_range.intersect(&range.inner);
+                        let implied_range = match ClosedNonEmptyMultiRange::try_from(implied_range) {
+                            Ok(implied_range) => implied_range,
+                            Err(RangeEmpty) => {
+                                warn_unreachable_branch(
+                                    branch_pattern.span,
+                                    &remaining,
+                                    Some(format!("in {}", range_value_string(&range.inner))),
+                                );
+                                continue;
+                            }
+                        };
+
                         *rem_range = rem_range.subtract(&range.inner);
 
                         let cond = build_ir_int_in_multi_range(&mut self.large, &target_value.value.expr, &range.inner);
@@ -717,7 +716,7 @@ impl CompileItemContext<'_, '_> {
                 EvaluatedMatchPattern::IsEnumVariant {
                     variant_index,
                     payload_id,
-                } => match &mut coverage_remaining {
+                } => match &mut remaining {
                     MatchCoverage::Enum {
                         target_ty,
                         rem_variants,
@@ -728,11 +727,7 @@ impl CompileItemContext<'_, '_> {
                                 .inner
                                 .str(&shared.interner);
                             let branch_pattern_string = format!(".{variant_name}",);
-                            warn_unreachable_branch(
-                                branch_pattern.span,
-                                &coverage_remaining,
-                                Some(branch_pattern_string),
-                            );
+                            warn_unreachable_branch(branch_pattern.span, &remaining, Some(branch_pattern_string));
                             continue;
                         }
                         rem_variants[variant_index] = false;
@@ -791,7 +786,7 @@ impl CompileItemContext<'_, '_> {
             let mut branch_scope = scope_parent.new_child(branch_span);
             let mut branch_flow = match flow_parent.new_child_branch(branch_span, target_domain, implications)? {
                 Ok(branch_flow) => branch_flow,
-                Err(ImplicationContradiction) => continue,
+                Err(Contradiction) => continue,
             };
 
             if let Some(declare) = declare {
@@ -807,21 +802,18 @@ impl CompileItemContext<'_, '_> {
         }
 
         // check coverage
-        if coverage_remaining.any() {
+        if remaining.any() {
             let mut diag = DiagnosticError::new(
                 "hardware match statement must be exhaustive",
                 Span::empty_at(pos_end),
-                format!(
-                    "patterns not covered: `{}`",
-                    coverage_remaining.as_diagnostic_string(shared)
-                ),
+                format!("patterns not covered: `{}`", remaining.as_diagnostic_string(shared)),
             )
             .add_info(
                 target.span,
                 format!("target type `{}`", target_value.value.ty.value_string(refs)),
             );
 
-            if let MatchCoverage::Enum { target_ty, .. } = &coverage_remaining {
+            if let MatchCoverage::Enum { target_ty, .. } = &remaining {
                 let enum_info = elab.enum_info(target_ty.inner());
                 diag = diag.add_info(enum_info.unique.id().span(), "enum declared here");
             }

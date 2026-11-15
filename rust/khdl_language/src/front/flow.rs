@@ -2,7 +2,7 @@ use crate::front::compile::{CompileItemContext, CompileRefs};
 use crate::front::diagnostic::{DiagError, DiagResult, DiagnosticError, Diagnostics};
 use crate::front::domain::{DomainSignal, ValueDomain};
 use crate::front::implication::{
-    BoolImplications, HardwareValueWithImplications, Implication, ImplicationKind, ValueWithImplications,
+    BoolImplications, Contradiction, HardwareValueWithImplications, Implication, ImplicationKind, ValueWithImplications,
 };
 use crate::front::scope::CaptureFailed;
 use crate::front::signal::{Signal, SignalOrVariable};
@@ -21,14 +21,13 @@ use crate::syntax::ast::{MaybeIdentifier, SyncDomain};
 use crate::syntax::pos::{HasSpan, Span, Spanned};
 use crate::try_inner;
 use crate::util::arena::RandomCheck;
-use crate::util::big_int::BigInt;
 use crate::util::data::IndexMapExt;
 use crate::util::debug::DebugOnly;
 use crate::util::intern::{Id, Interner, MaybeId};
 use crate::util::iter::IterExt;
 use crate::util::lattice::{Lattice, LatticeMerge};
 use crate::util::range::RangeEmpty;
-use crate::util::range_multi::{ClosedMultiRange, ClosedNonEmptyMultiRange, MultiRange};
+use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange};
 use crate::util::{NON_ZERO_USIZE_ONE, ResultExt};
 use indexmap::{IndexMap, IndexSet};
 use itertools::{Itertools, zip_eq};
@@ -188,7 +187,7 @@ struct FlowHardwareCommon {
     // TODO document why single map
     variables: IndexMap<VariableIndex, VariableSlotOption>,
     signals: IndexMap<Signal, SignalContent>,
-    implied: IndexMap<ValueVersion, Implied>,
+    implied: IndexMap<ValueVersion, ImplicationKind>,
     statements: Vec<Spanned<IrStatement>>,
 }
 
@@ -203,9 +202,6 @@ struct VariableSlotOption {
     info: Option<VariableInfo>,
     content: Option<VariableContent>,
 }
-
-#[derive(Debug, Copy, Clone)]
-pub struct ImplicationContradiction;
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub struct Variable {
@@ -276,12 +272,6 @@ struct SignalContentHardware {
     implications: BoolImplications,
 }
 
-#[derive(Debug, Clone)]
-enum Implied {
-    BoolConst(bool),
-    IntRange(ClosedNonEmptyMultiRange<BigInt>),
-}
-
 /// The version of a value stored in a signal or variable.
 ///
 /// Multiple values with the same version are guaranteed to actually be the same value.
@@ -309,7 +299,7 @@ trait FlowPrivate: Sized {
     // TODO avoid clone?
     fn signal_get_content(&self, signal: Signal) -> SignalContent;
 
-    fn get_implied(&self, version: ValueVersion) -> Option<&Implied>;
+    fn get_implied(&self, version: ValueVersion) -> Option<&ImplicationKind>;
 }
 
 const VAR_EVAL_HW_REASON: &str = "accessing a hardware variable";
@@ -475,7 +465,7 @@ pub trait Flow: FlowPrivate {
                 }
                 Value::Hardware(v) => {
                     let implied = self.get_implied(v.expr.version);
-                    hardware_value_as_value(v, large, implied)
+                    hardware_value_as_value(diags, var.span, v, large, implied)?
                 }
             },
             VariableContent::NotFullyAssigned(kind) => {
@@ -623,11 +613,11 @@ pub trait Flow: FlowPrivate {
                 let implied_int_range = match implied {
                     None => None,
                     Some(implied) => match implied {
-                        &Implied::BoolConst(value) => {
+                        &ImplicationKind::BoolEq(value) => {
                             let value = Spanned::new(signal.span, Value::new_bool(value));
                             return steps.apply_to_value(ctx, &Type::Any, value);
                         }
-                        Implied::IntRange(range) => Some(range),
+                        ImplicationKind::IntIn(range) => Some(range),
                     },
                 };
 
@@ -719,7 +709,7 @@ pub trait Flow: FlowPrivate {
                 if value_without_copy.value.ty == HardwareType::Bool
                     && let Some(version) = value_without_copy.version
                 {
-                    implications.add_bool_self_implications(version);
+                    implications.push_bool_self(self.root().diags, signal.span, version)?
                 }
 
                 // wrap result
@@ -917,7 +907,7 @@ impl FlowPrivate for FlowCompile<'_> {
         }
     }
 
-    fn get_implied(&self, version: ValueVersion) -> Option<&Implied> {
+    fn get_implied(&self, version: ValueVersion) -> Option<&ImplicationKind> {
         let mut curr = self;
         loop {
             curr = match &curr.parent {
@@ -1161,8 +1151,8 @@ impl<'p> FlowHardware<'p> {
         &mut self,
         span: Span,
         cond_domain: Spanned<ValueDomain>,
-        cond_implications: Vec<Implication>,
-    ) -> DiagResult<Result<FlowHardwareBranch<'_>, ImplicationContradiction>> {
+        cond_implications: impl IntoIterator<Item = Implication>,
+    ) -> DiagResult<Result<FlowHardwareBranch<'_>, Contradiction>> {
         // build new flow
         let root = self.root;
         let slf = unsafe { lifetime_cast::hardware_mut(self) };
@@ -1183,11 +1173,7 @@ impl<'p> FlowHardware<'p> {
         Ok(Ok(result))
     }
 
-    pub fn add_implication(
-        &mut self,
-        span: Span,
-        implication: Implication,
-    ) -> DiagResult<Result<(), ImplicationContradiction>> {
+    pub fn add_implication(&mut self, span: Span, implication: Implication) -> DiagResult<Result<(), Contradiction>> {
         let diags = self.root.diags;
 
         let Implication {
@@ -1199,16 +1185,16 @@ impl<'p> FlowHardware<'p> {
         let prev_implied = self.get_implied(version);
         let new_implied = match impl_kind {
             ImplicationKind::BoolEq(impl_value) => match prev_implied {
-                None => Some(Implied::BoolConst(impl_value)),
+                None => Some(ImplicationKind::BoolEq(impl_value)),
                 Some(prev_implied) => match prev_implied {
-                    &Implied::BoolConst(prev_value) => {
+                    &ImplicationKind::BoolEq(prev_value) => {
                         if prev_value == impl_value {
                             None
                         } else {
-                            return Ok(Err(ImplicationContradiction));
+                            return Ok(Err(Contradiction));
                         }
                     }
-                    Implied::IntRange(_) => {
+                    ImplicationKind::IntIn(_) => {
                         return Err(diags.report_error_internal(span, "combining bool and int implication"));
                     }
                 },
@@ -1217,20 +1203,21 @@ impl<'p> FlowHardware<'p> {
                 let new_range = match prev_implied {
                     None => impl_range,
                     Some(prev_implied) => match prev_implied {
-                        Implied::BoolConst(_) => {
+                        ImplicationKind::BoolEq(_) => {
                             return Err(diags.report_error_internal(span, "combining bool and int implication"));
                         }
-                        Implied::IntRange(prev_range) => {
-                            ClosedMultiRange::from(prev_range.clone()).intersect(&MultiRange::from(impl_range))
+                        ImplicationKind::IntIn(prev_range) => {
+                            let intersect =
+                                ClosedMultiRange::from(prev_range.clone()).intersect(impl_range.as_multi_range());
+                            match ClosedNonEmptyMultiRange::try_from(intersect) {
+                                Ok(new_range) => new_range,
+                                Err(RangeEmpty) => return Ok(Err(Contradiction)),
+                            }
                         }
                     },
                 };
-                let new_range = match ClosedNonEmptyMultiRange::try_from(new_range) {
-                    Ok(new_range) => new_range,
-                    Err(RangeEmpty) => return Ok(Err(ImplicationContradiction)),
-                };
 
-                Some(Implied::IntRange(new_range))
+                Some(ImplicationKind::IntIn(new_range))
             }
         };
 
@@ -1438,7 +1425,7 @@ impl<'p> FlowHardware<'p> {
                         } = value;
 
                         let implied = if let HardwareType::Int(implied_int_range) = value.ty {
-                            Some(Implied::IntRange(implied_int_range))
+                            Some(ImplicationKind::IntIn(implied_int_range))
                         } else {
                             None
                         };
@@ -1593,7 +1580,7 @@ impl FlowPrivate for FlowHardware<'_> {
         }
     }
 
-    fn get_implied(&self, version: ValueVersion) -> Option<&Implied> {
+    fn get_implied(&self, version: ValueVersion) -> Option<&ImplicationKind> {
         let mut curr = self;
         loop {
             curr = match &curr.kind {
@@ -2070,7 +2057,7 @@ fn merge_branch_variable_part(
     let mut merged_domain = ValueDomain::Const;
     let mut merged_version = Lattice::Undefined;
     let mut merged_implications: Lattice<BoolImplications> = Lattice::Undefined;
-    let mut merged_implied: Lattice<Implied> = Lattice::Undefined;
+    let mut merged_implied: Lattice<ImplicationKind> = Lattice::Undefined;
 
     for (flow, content) in zip_eq(branch_flows, &contents.branches) {
         merged_domain = merged_domain.join(flow.cond_domain.inner);
@@ -2092,9 +2079,9 @@ fn merge_branch_variable_part(
         };
         let branch_implied = match &value.inner {
             // compile values give us full info
-            Value::Simple(SimpleCompileValue::Bool(v)) => Lattice::Defined(Implied::BoolConst(*v)),
+            Value::Simple(SimpleCompileValue::Bool(v)) => Lattice::Defined(ImplicationKind::BoolEq(*v)),
             Value::Simple(SimpleCompileValue::Int(v)) => {
-                Lattice::Defined(Implied::IntRange(ClosedNonEmptyMultiRange::single(v.clone())))
+                Lattice::Defined(ImplicationKind::IntIn(ClosedNonEmptyMultiRange::single(v.clone())))
             }
             // hardware values might contain info
             Value::Hardware(v) => {
@@ -2109,7 +2096,7 @@ fn merge_branch_variable_part(
                     Lattice::Defined(implied.clone())
                 } else {
                     if let HardwareType::Int(range) = &v.ty {
-                        Lattice::Defined(Implied::IntRange(range.clone()))
+                        Lattice::Defined(ImplicationKind::IntIn(range.clone()))
                     } else {
                         Lattice::Different
                     }
@@ -2120,7 +2107,7 @@ fn merge_branch_variable_part(
 
         merged_version = merged_version.merge_eq(branch_version);
         merged_implications = merged_implications.merge(branch_implications, |a, b| LatticeMerge::Defined(a.join(&b)));
-        merged_implied = merged_implied.merge(branch_implied, Implied::lattice_merge);
+        merged_implied = merged_implied.merge(branch_implied, ImplicationKind::lattice_merge);
 
         if !value_parent {
             let value = variable_value_as_value(refs, &value.inner);
@@ -2352,10 +2339,10 @@ fn merge_branch_signal(
     parent_flow: &mut FlowHardware,
     signal: Signal,
     branches: &mut [FlowHardwareBranchContent],
-) -> DiagResult<(SignalContent, Option<(ValueVersion, Implied)>)> {
+) -> DiagResult<(SignalContent, Option<(ValueVersion, ImplicationKind)>)> {
     let mut merged_compile: Lattice<&CompileValue> = Lattice::Undefined;
     let mut merged_version: Lattice<ValueVersion> = Lattice::Undefined;
-    let mut merged_implied: Lattice<Implied> = Lattice::Undefined;
+    let mut merged_implied: Lattice<ImplicationKind> = Lattice::Undefined;
 
     let parent_content = parent_flow.signal_get_content(signal);
 
@@ -2366,8 +2353,10 @@ fn merge_branch_signal(
             SignalContent::Compile(branch_value) => {
                 let branch_implied = match branch_value {
                     Value::Simple(branch_value) => match branch_value {
-                        &SimpleCompileValue::Bool(branch_value) => Lattice::Defined(Implied::BoolConst(branch_value)),
-                        SimpleCompileValue::Int(branch_value) => Lattice::Defined(Implied::IntRange(
+                        &SimpleCompileValue::Bool(branch_value) => {
+                            Lattice::Defined(ImplicationKind::BoolEq(branch_value))
+                        }
+                        SimpleCompileValue::Int(branch_value) => Lattice::Defined(ImplicationKind::IntIn(
                             ClosedNonEmptyMultiRange::single(branch_value.clone()),
                         )),
                         _ => Lattice::Different,
@@ -2377,7 +2366,7 @@ fn merge_branch_signal(
 
                 merged_compile = merged_compile.merge_eq(Lattice::Defined(branch_value));
                 merged_version = Lattice::Different;
-                merged_implied = merged_implied.merge(branch_implied, Implied::lattice_merge);
+                merged_implied = merged_implied.merge(branch_implied, ImplicationKind::lattice_merge);
             }
             SignalContent::Hardware(branch_content) => {
                 let &SignalContentHardware {
@@ -2395,8 +2384,8 @@ fn merge_branch_signal(
                 let branch_compile = match &branch_implied {
                     None => None,
                     Some(implied) => match implied {
-                        &Implied::BoolConst(value) => Some(CompileValue::new_bool_ref(value)),
-                        Implied::IntRange(_) => None,
+                        &ImplicationKind::BoolEq(value) => Some(CompileValue::new_bool_ref(value)),
+                        ImplicationKind::IntIn(_) => None,
                     },
                 };
 
@@ -2405,7 +2394,7 @@ fn merge_branch_signal(
 
                 merged_compile = merged_compile.merge_eq(branch_compile);
                 merged_version = merged_version.merge_eq(Lattice::Defined(version));
-                merged_implied = merged_implied.merge(branch_implied, Implied::lattice_merge);
+                merged_implied = merged_implied.merge(branch_implied, ImplicationKind::lattice_merge);
             }
         }
     }
@@ -2450,10 +2439,12 @@ fn variable_value_as_value(refs: CompileRefs, value: &VariableValue) -> MixedVal
 }
 
 fn hardware_value_as_value(
+    diags: &Diagnostics,
+    span: Span,
     value: &HardwareValue<HardwareType, VariableAtom>,
     large: &mut IrLargeArena,
-    implied: Option<&Implied>,
-) -> ValueWithImplications {
+    implied: Option<&ImplicationKind>,
+) -> DiagResult<ValueWithImplications> {
     let &VariableAtom {
         var_ir,
         version,
@@ -2469,8 +2460,8 @@ fn hardware_value_as_value(
     let value = match implied {
         None => Value::Hardware(value_raw.clone().map_expression(IrExpression::Variable)),
         Some(implied) => match implied {
-            &Implied::BoolConst(value) => Value::new_bool(value),
-            Implied::IntRange(range) => {
+            &ImplicationKind::BoolEq(value) => Value::new_bool(value),
+            ImplicationKind::IntIn(range) => {
                 let expr = large.push_expr(IrExpressionLarge::ConstrainIntRange(
                     range.enclosing().cloned(),
                     IrExpression::Variable(value_raw.expr),
@@ -2485,43 +2476,18 @@ fn hardware_value_as_value(
     };
 
     // add version and implications, including self-implications
-    value.map_hardware(|value| {
+    value.try_map_hardware(|value| {
         let mut implications = implications.clone();
         if value.ty == HardwareType::Bool {
-            implications.add_bool_self_implications(version);
+            implications.push_bool_self(diags, span, version)?;
         }
 
-        HardwareValueWithImplications {
+        Ok(HardwareValueWithImplications {
             value,
             version: Some(version),
             implications,
-        }
+        })
     })
-}
-
-impl Implied {
-    fn ty_hw(&self) -> HardwareType {
-        match self {
-            Implied::BoolConst(_) => HardwareType::Bool,
-            Implied::IntRange(range) => HardwareType::Int(range.clone()),
-        }
-    }
-
-    fn lattice_merge(self, other: Implied) -> LatticeMerge<Implied> {
-        match (self, other) {
-            (Implied::BoolConst(a), Implied::BoolConst(b)) => {
-                if a == b {
-                    LatticeMerge::Defined(Implied::BoolConst(a))
-                } else {
-                    LatticeMerge::Different
-                }
-            }
-            (Implied::IntRange(a), Implied::IntRange(b)) => {
-                LatticeMerge::Defined(Implied::IntRange(a.union(&ClosedMultiRange::from(b))))
-            }
-            _ => LatticeMerge::Different,
-        }
-    }
 }
 
 impl VariableNotFullyAssigned {

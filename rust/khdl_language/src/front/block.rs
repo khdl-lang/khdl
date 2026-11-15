@@ -7,11 +7,9 @@ use crate::front::diagnostic::{DiagResult, DiagnosticError, DiagnosticWarning, D
 use crate::front::domain::ValueDomain;
 use crate::front::exit::{ExitStack, LoopEntry, ReturnEntryKind};
 use crate::front::expression::ForIterator;
-use crate::front::flow::{
-    Flow, FlowHardware, FlowKind, HardwareProcessKind, ImplicationContradiction, RegisterInfo, VariableInfo,
-};
+use crate::front::flow::{Flow, FlowHardware, FlowKind, HardwareProcessKind, RegisterInfo, VariableInfo};
 use crate::front::function::check_function_return_type_and_set_value;
-use crate::front::implication::{HardwareValueWithImplications, ValueWithImplications};
+use crate::front::implication::{Contradiction, HardwareValueWithImplications, ValueWithImplications};
 use crate::front::scope::{NamedValue, Scope, ScopedEntry};
 use crate::front::signal::{Signal, SignalOrVariable, WireInfo, WireInfoSingle};
 use crate::front::types::{NonHardwareType, Type, TypeBool, Typed};
@@ -1021,23 +1019,23 @@ impl CompileItemContext<'_, '_> {
         let cond_domain = Spanned::new(cond.span, cond.inner.value.domain);
 
         // lower then
-        let then_flow_end = match flow.new_child_branch(span, cond_domain, cond.inner.implications.if_true)? {
+        let then_flow_end = match flow.new_child_branch(span, cond_domain, cond.inner.implications.get(true))? {
             Ok(mut then_flow) => {
                 let then_end = f(self, &mut then_flow.as_flow(), true)?;
                 let then_flow = then_flow.finish();
                 Some((then_flow, then_end))
             }
-            Err(ImplicationContradiction) => None,
+            Err(Contradiction) => None,
         };
 
         // lower else
-        let else_flow_end = match flow.new_child_branch(span, cond_domain, cond.inner.implications.if_false)? {
+        let else_flow_end = match flow.new_child_branch(span, cond_domain, cond.inner.implications.get(false))? {
             Ok(mut else_flow) => {
                 let else_end = f(self, &mut else_flow.as_flow(), false)?;
                 let else_flow = else_flow.finish();
                 Some((else_flow, else_end))
             }
-            Err(ImplicationContradiction) => None,
+            Err(Contradiction) => None,
         };
 
         // join
