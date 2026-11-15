@@ -3145,10 +3145,10 @@ fn eval_binary_int_compare(
             let re = rr.enclosing();
 
             let implications = match op {
-                IrIntCompareOp::Lt => implications_compare(true, false, lv, le, rv, re),
-                IrIntCompareOp::Lte => implications_compare(true, true, lv, le, rv, re),
-                IrIntCompareOp::Gt => implications_compare(false, false, lv, le, rv, re),
-                IrIntCompareOp::Gte => implications_compare(false, true, lv, le, rv, re),
+                IrIntCompareOp::Lt => implications_lt(false, lv, le, rv, re),
+                IrIntCompareOp::Lte => implications_lt(true, lv, le, rv, re),
+                IrIntCompareOp::Gt => implications_lt(false, rv, re, lv, le),
+                IrIntCompareOp::Gte => implications_lt(true, rv, re, lv, le),
                 IrIntCompareOp::Eq => implications_equality(lv, lr, rv, rr),
                 IrIntCompareOp::Neq => match implications_equality(lv, lr, rv, rr) {
                     Ok(x) => Ok(x.not()),
@@ -3205,71 +3205,45 @@ fn build_binary_int_arithmetic_op(
     }
 }
 
-// TODO simplify this, we're flipping twice
-fn implications_compare(
-    lt: bool,
+/// Construct the implications that follow from `left < right`, or `left <= right` if `eq`.
+fn implications_lt(
     eq: bool,
     left: Option<ValueVersion>,
     left_range: ClosedNonEmptyRange<&BigInt>,
     right: Option<ValueVersion>,
     right_range: ClosedNonEmptyRange<&BigInt>,
 ) -> Result<BoolImplications, bool> {
-    // flip left/right
-    let (lt_left, lt_left_range, lt_right, lt_right_range) = if lt {
-        (left, left_range, right, right_range)
-    } else {
-        (right, right_range, left, left_range)
-    };
+    // convert both branches to the form `low < high  or `low <= high`
+    let cases = [
+        (true, eq, (left, left_range), (right, right_range)),
+        (false, !eq, (right, right_range), (left, left_range)),
+    ];
 
     let mut result = BoolImplications::NONE;
-    for b in [false, true] {
-        let contra = |_: Contradiction| !b;
+    for (value, eq, (low, low_range), (high, high_range)) in cases {
+        let eq_delta = if eq { BigInt::ZERO } else { BigInt::ONE };
 
-        let range_left = implication_lt_range(b, eq, lt_left_range, lt_right_range).map_err(contra)?;
-        let range_right = implication_lt_range(!b, !eq, lt_right_range, lt_left_range).map_err(contra)?;
+        let low_implied = Range {
+            start: None,
+            end: Some(high_range.end - &eq_delta),
+        };
+        let high_implied = Range {
+            start: Some(low_range.start + &eq_delta),
+            end: None,
+        };
 
-        for (version, range) in [(lt_left, range_left), (lt_right, range_right)] {
+        for (version, range, implied) in [(low, low_range, low_implied), (high, high_range, high_implied)] {
+            let range = ClosedMultiRange::from(range.cloned()).intersect(&MultiRange::from(implied));
+            let range = ClosedNonEmptyMultiRange::try_from(range).map_err(|_: RangeEmpty| !value)?;
+
             if let Some(version) = version {
-                result.push(b, Implication::new_int(version, range)).map_err(contra)?;
+                result
+                    .push(value, Implication::new_int(version, range))
+                    .map_err(|_: Contradiction| !value)?;
             }
         }
     }
     Ok(result)
-}
-
-/// Construct the range for `left` if `left op right == eval`.
-/// `eq` indicates whether the operation is `<` or `<=`.
-fn implication_lt_range(
-    eval: bool,
-    eq: bool,
-    left_range: ClosedNonEmptyRange<&BigInt>,
-    right_range: ClosedNonEmptyRange<&BigInt>,
-) -> Result<ClosedNonEmptyMultiRange<BigInt>, Contradiction> {
-    let range = match (eval, eq) {
-        // left <= right
-        (true, true) => Range {
-            start: None,
-            end: Some(right_range.end.clone()),
-        },
-        // left < right
-        (true, false) => Range {
-            start: None,
-            end: Some(right_range.end - 1),
-        },
-        // left > right
-        (false, true) => Range {
-            start: Some(right_range.start + 1),
-            end: None,
-        },
-        // left >= right
-        (false, false) => Range {
-            start: Some(right_range.start.clone()),
-            end: None,
-        },
-    };
-
-    let range = ClosedMultiRange::from(left_range.cloned()).intersect(&MultiRange::from(range));
-    ClosedNonEmptyMultiRange::try_from(range).map_err(|_: RangeEmpty| Contradiction)
 }
 
 /// Construct the implications that follow from `left == right`.
