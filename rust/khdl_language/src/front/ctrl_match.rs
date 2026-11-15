@@ -17,7 +17,7 @@ use crate::syntax::ast::{Block, BlockStatement, MatchBranch, MatchPattern, Match
 use crate::syntax::pos::{HasSpan, Pos, Span, Spanned};
 use crate::util::big_int::BigInt;
 use crate::util::range::{NonEmptyRange, Range, RangeEmpty};
-use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange, MultiRange};
+use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange, MultiRange, MultiRangeOps};
 use itertools::{Itertools, zip_eq};
 use unwrap_match::unwrap_match;
 

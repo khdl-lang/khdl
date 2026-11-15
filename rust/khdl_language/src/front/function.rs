@@ -27,7 +27,7 @@ use crate::syntax::pos::{HasSpan, Span, Spanned};
 use crate::util::ResultDoubleExt;
 use crate::util::big_int::BigInt;
 use crate::util::intern::Id;
-use crate::util::range_multi::MultiRange;
+use crate::util::range_multi::{MultiRange, MultiRangeOps};
 use itertools::{Either, Itertools};
 use std::hash::Hash;
 use std::sync::Arc;

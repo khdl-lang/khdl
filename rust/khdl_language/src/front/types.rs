@@ -7,7 +7,7 @@ use crate::mid::bits::{FromBitsInvalidValue, FromBitsWrongLength, ToBitsWrongTyp
 use crate::mid::ir::{IrEnumType, IrExpression, IrExpressionLarge, IrIntCompareOp, IrLargeArena, IrStructType, IrType};
 use crate::util::big_int::{BigInt, BigUint};
 use crate::util::int::IntRepresentation;
-use crate::util::range_multi::{ClosedNonEmptyMultiRange, MultiRange};
+use crate::util::range_multi::{ClosedNonEmptyMultiRange, MultiRange, MultiRangeOps};
 use crate::util::{Never, ResultExt};
 use itertools::{Either, Itertools, zip_eq};
 use std::sync::Arc;

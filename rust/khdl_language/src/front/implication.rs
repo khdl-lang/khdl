@@ -9,7 +9,7 @@ use crate::syntax::pos::Span;
 use crate::util::big_int::BigInt;
 use crate::util::lattice::LatticeMerge;
 use crate::util::range::RangeEmpty;
-use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange};
+use crate::util::range_multi::{ClosedNonEmptyMultiRange, MultiRangeOps};
 use fnv::FnvBuildHasher;
 use indexmap::IndexMap;
 use indexmap::map::Entry;
@@ -144,7 +144,7 @@ fn branch_push(branch: &mut ImplicationMap, implication: Implication) -> Result<
                 }
             }
             (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
-                let result = ClosedMultiRange::from(a.clone()).intersect(b.as_multi_range());
+                let result = a.intersect(&b);
                 match ClosedNonEmptyMultiRange::try_from(result) {
                     Ok(result) => {
                         entry.insert(ImplicationKind::IntIn(result));
@@ -182,9 +182,7 @@ fn branch_or(a: &ImplicationMap, b: &ImplicationMap) -> ImplicationMap {
             b.get(&version).and_then(|b| {
                 let kind = match (a, b) {
                     (&ImplicationKind::BoolEq(a), &ImplicationKind::BoolEq(b)) if a == b => ImplicationKind::BoolEq(a),
-                    (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
-                        ImplicationKind::IntIn(a.union(&ClosedMultiRange::from(b.clone())))
-                    }
+                    (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => ImplicationKind::IntIn(a.union(b)),
                     _ => return None,
                 };
                 Some((version, kind))
@@ -227,7 +225,7 @@ impl ImplicationKind {
                 }
             }
             (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
-                LatticeMerge::Defined(ImplicationKind::IntIn(a.union(&ClosedMultiRange::from(b))))
+                LatticeMerge::Defined(ImplicationKind::IntIn(a.union(&b)))
             }
             _ => LatticeMerge::Different,
         }

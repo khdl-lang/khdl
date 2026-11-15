@@ -23,6 +23,14 @@ pub struct ClosedNonEmptyMultiRange<T> {
 pub trait AnyMultiRange<T> {
     fn as_multi_range(&self) -> &MultiRange<T>;
 
+    #[must_use]
+    fn complement(&self) -> MultiRange<T>
+    where
+        T: Ord + Clone,
+    {
+        raw_complement(self.as_multi_range())
+    }
+
     fn is_empty(&self) -> bool {
         self.as_multi_range().ranges.is_empty()
     }
@@ -135,110 +143,104 @@ impl<T: Ord> MultiRange<T> {
     }
 }
 
-impl<T: Ord + Clone> MultiRange<T> {
-    #[must_use]
-    pub fn complement(&self) -> MultiRange<T> {
-        let mut ranges = Vec::new();
+fn raw_complement<T: Ord + Clone>(a: &MultiRange<T>) -> MultiRange<T> {
+    let mut ranges = Vec::new();
 
-        if self.ranges.is_empty() {
-            ranges.push(NonEmptyRange::OPEN);
-        } else {
-            if let Some(first_start) = &self.ranges[0].start {
-                ranges.push(NonEmptyRange {
-                    start: None,
-                    end: Some(first_start.clone()),
-                });
-            }
-
-            for (curr, next) in self.ranges.iter().tuple_windows() {
-                let curr_end = curr.end.as_ref().unwrap();
-                let next_start = next.start.as_ref().unwrap();
-
-                debug_assert!(curr_end < next_start);
-                ranges.push(NonEmptyRange {
-                    start: Some(curr_end.clone()),
-                    end: Some(next_start.clone()),
-                });
-            }
-
-            if let Some(last_end) = &self.ranges.last().unwrap().end {
-                ranges.push(NonEmptyRange {
-                    start: Some(last_end.clone()),
-                    end: None,
-                });
-            }
+    if a.ranges.is_empty() {
+        ranges.push(NonEmptyRange::OPEN);
+    } else {
+        if let Some(first_start) = &a.ranges[0].start {
+            ranges.push(NonEmptyRange {
+                start: None,
+                end: Some(first_start.clone()),
+            });
         }
 
-        let result = MultiRange { ranges };
-        if cfg!(debug_assertions) {
-            result.assert_valid();
+        for (curr, next) in a.ranges.iter().tuple_windows() {
+            let curr_end = curr.end.as_ref().unwrap();
+            let next_start = next.start.as_ref().unwrap();
+
+            debug_assert!(curr_end < next_start);
+            ranges.push(NonEmptyRange {
+                start: Some(curr_end.clone()),
+                end: Some(next_start.clone()),
+            });
         }
-        result
+
+        if let Some(last_end) = &a.ranges.last().unwrap().end {
+            ranges.push(NonEmptyRange {
+                start: Some(last_end.clone()),
+                end: None,
+            });
+        }
     }
 
-    #[must_use]
-    pub fn union(&self, other: &MultiRange<T>) -> MultiRange<T> {
-        let mut iter_self = self.ranges.iter().peekable();
-        let mut iter_other = other.ranges.iter().peekable();
+    let result = MultiRange { ranges };
+    if cfg!(debug_assertions) {
+        result.assert_valid();
+    }
+    result
+}
 
-        let mut result = Vec::new();
-        let mut curr: Option<NonEmptyRange<T>> = None;
+fn raw_union<T: Ord + Clone>(a: &MultiRange<T>, b: &MultiRange<T>) -> MultiRange<T> {
+    let mut iter_self = a.ranges.iter().peekable();
+    let mut iter_other = b.ranges.iter().peekable();
 
-        loop {
-            let next = match (iter_self.peek(), iter_other.peek()) {
-                (Some(l), Some(r)) => {
-                    let (l_start, _) = l.as_ref().bounds();
-                    let (r_start, _) = r.as_ref().bounds();
-                    if l_start <= r_start {
-                        iter_self.next().unwrap()
-                    } else {
-                        iter_other.next().unwrap()
+    let mut result = Vec::new();
+    let mut curr: Option<NonEmptyRange<T>> = None;
+
+    loop {
+        let next = match (iter_self.peek(), iter_other.peek()) {
+            (Some(l), Some(r)) => {
+                let (l_start, _) = l.as_ref().bounds();
+                let (r_start, _) = r.as_ref().bounds();
+                if l_start <= r_start {
+                    iter_self.next().unwrap()
+                } else {
+                    iter_other.next().unwrap()
+                }
+            }
+            (Some(_), None) => iter_self.next().unwrap(),
+            (None, Some(_)) => iter_other.next().unwrap(),
+            (None, None) => break,
+        };
+
+        match &mut curr {
+            None => {
+                curr = Some(next.clone());
+            }
+            Some(curr) => {
+                let (_, curr_end) = curr.as_ref().bounds();
+                let (next_start, next_end) = next.as_ref().bounds();
+
+                if next_start <= curr_end {
+                    if next_end > curr_end {
+                        curr.end = next.end.clone();
                     }
-                }
-                (Some(_), None) => iter_self.next().unwrap(),
-                (None, Some(_)) => iter_other.next().unwrap(),
-                (None, None) => break,
-            };
-
-            match &mut curr {
-                None => {
-                    curr = Some(next.clone());
-                }
-                Some(curr) => {
-                    let (_, curr_end) = curr.as_ref().bounds();
-                    let (next_start, next_end) = next.as_ref().bounds();
-
-                    if next_start <= curr_end {
-                        if next_end > curr_end {
-                            curr.end = next.end.clone();
-                        }
-                    } else {
-                        result.push(std::mem::replace(curr, next.clone()));
-                    }
+                } else {
+                    result.push(std::mem::replace(curr, next.clone()));
                 }
             }
         }
-
-        if let Some(curr) = curr {
-            result.push(curr);
-        }
-
-        let result = MultiRange { ranges: result };
-        if cfg!(debug_assertions) {
-            result.assert_valid();
-        }
-        result
     }
 
-    #[must_use]
-    pub fn intersect(&self, other: &MultiRange<T>) -> MultiRange<T> {
-        self.complement().union(&other.complement()).complement()
+    if let Some(curr) = curr {
+        result.push(curr);
     }
 
-    #[must_use]
-    pub fn subtract(&self, range: &MultiRange<T>) -> MultiRange<T> {
-        self.complement().union(range).complement()
+    let result = MultiRange { ranges: result };
+    if cfg!(debug_assertions) {
+        result.assert_valid();
     }
+    result
+}
+
+fn raw_intersect<T: Ord + Clone>(a: &MultiRange<T>, b: &MultiRange<T>) -> MultiRange<T> {
+    raw_complement(&raw_union(&raw_complement(a), &raw_complement(b)))
+}
+
+fn raw_subtract<T: Ord + Clone>(a: &MultiRange<T>, b: &MultiRange<T>) -> MultiRange<T> {
+    raw_complement(&raw_union(&raw_complement(a), b))
 }
 
 impl<T> AnyMultiRange<T> for MultiRange<T> {
@@ -278,32 +280,6 @@ impl<T: Ord> ClosedMultiRange<T> {
     }
 }
 
-impl<T: Ord + Clone> ClosedMultiRange<T> {
-    #[must_use]
-    pub fn intersect(&self, other: &MultiRange<T>) -> ClosedMultiRange<T> {
-        // intersecting with a closed range will always yield a closed (possibly empty) range
-        ClosedMultiRange {
-            inner: self.inner.intersect(other),
-        }
-    }
-
-    #[must_use]
-    pub fn union(&self, other: &ClosedMultiRange<T>) -> ClosedMultiRange<T> {
-        // the union of two closed ranges is always closed
-        ClosedMultiRange {
-            inner: self.inner.union(&other.inner),
-        }
-    }
-
-    #[must_use]
-    pub fn subtract(&self, range: &MultiRange<T>) -> ClosedMultiRange<T> {
-        // subtracting from a closed range will always yield a closed (possibly empty) range
-        ClosedMultiRange {
-            inner: self.inner.subtract(range),
-        }
-    }
-}
-
 impl ClosedMultiRange<BigInt> {
     pub fn len(&self) -> BigUint {
         self.ranges().map(|r| BigUint::try_from(r.end - r.start).unwrap()).sum()
@@ -332,20 +308,6 @@ impl<T: Ord> ClosedNonEmptyMultiRange<T> {
 
         // check that enclosing range is non-empty and closed
         self.enclosing().assert_valid();
-    }
-}
-
-impl<T: Ord + Clone> ClosedNonEmptyMultiRange<T> {
-    #[must_use]
-    pub fn union(&self, other: &ClosedMultiRange<T>) -> ClosedNonEmptyMultiRange<T> {
-        // self is closed and non-empty, so union with another closed range will also always be closed and non-empty
-        let result = ClosedNonEmptyMultiRange {
-            inner: self.inner.union(&other.inner),
-        };
-        if cfg!(debug_assertions) {
-            result.assert_valid();
-        }
-        result
     }
 }
 
@@ -494,11 +456,86 @@ macro_rules! impl_common {
 impl_common!(ClosedMultiRange);
 impl_common!(ClosedNonEmptyMultiRange);
 
+pub trait MultiRangeOps<R> {
+    type IntersectOutput;
+    type UnionOutput;
+    type SubtractOutput;
+
+    fn intersect(&self, other: &R) -> Self::IntersectOutput;
+    fn union(&self, other: &R) -> Self::UnionOutput;
+    fn subtract(&self, other: &R) -> Self::SubtractOutput;
+}
+
+macro_rules! impl_ops {
+    ($A:ident, $B:ident => intersect: $I:ident, union: $U:ident, subtract: $S:ident) => {
+        impl<T: Ord + Clone> MultiRangeOps<$B<T>> for $A<T> {
+            type IntersectOutput = $I<T>;
+            type UnionOutput = $U<T>;
+            type SubtractOutput = $S<T>;
+
+            fn intersect(&self, other: &$B<T>) -> $I<T> {
+                let result = raw_intersect(self.as_multi_range(), other.as_multi_range());
+                $I::try_from(result).expect("intersect output type should be valid")
+            }
+
+            fn union(&self, other: &$B<T>) -> $U<T> {
+                let result = raw_union(self.as_multi_range(), other.as_multi_range());
+                $U::try_from(result).expect("union output type should be valid")
+            }
+
+            fn subtract(&self, other: &$B<T>) -> $S<T> {
+                let result = raw_subtract(self.as_multi_range(), other.as_multi_range());
+                $S::try_from(result).expect("subtract output type should be valid")
+            }
+        }
+    };
+}
+
+// * intersect: closed if either side is closed
+// * union: closed if both sides are closed, non-empty if either side is non-empty
+// * subtract: closed if the left side is closed
+impl_ops!(MultiRange, MultiRange => intersect: MultiRange, union: MultiRange, subtract: MultiRange);
+impl_ops!(MultiRange, ClosedMultiRange => intersect: ClosedMultiRange, union: MultiRange, subtract: MultiRange);
+impl_ops!(MultiRange, ClosedNonEmptyMultiRange => intersect: ClosedMultiRange, union: MultiRange, subtract: MultiRange);
+impl_ops!(ClosedMultiRange, MultiRange => intersect: ClosedMultiRange, union: MultiRange, subtract: ClosedMultiRange);
+impl_ops!(ClosedMultiRange, ClosedMultiRange => intersect: ClosedMultiRange, union: ClosedMultiRange, subtract: ClosedMultiRange);
+impl_ops!(ClosedMultiRange, ClosedNonEmptyMultiRange => intersect: ClosedMultiRange, union: ClosedNonEmptyMultiRange, subtract: ClosedMultiRange);
+impl_ops!(ClosedNonEmptyMultiRange, MultiRange => intersect: ClosedMultiRange, union: MultiRange, subtract: ClosedMultiRange);
+impl_ops!(ClosedNonEmptyMultiRange, ClosedMultiRange => intersect: ClosedMultiRange, union: ClosedNonEmptyMultiRange, subtract: ClosedMultiRange);
+impl_ops!(ClosedNonEmptyMultiRange, ClosedNonEmptyMultiRange => intersect: ClosedMultiRange, union: ClosedNonEmptyMultiRange, subtract: ClosedMultiRange);
+
 #[cfg(test)]
 mod tests {
-    use crate::util::range::{NonEmptyRange, Range};
-    use crate::util::range_multi::MultiRange;
+    use crate::util::range::{ClosedNonEmptyRange, NonEmptyRange, Range};
+    use crate::util::range_multi::{
+        AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange, MultiRange, MultiRangeOps,
+    };
     use itertools::Itertools;
+
+    #[test]
+    fn test_output_types() {
+        let open = MultiRange::<i8>::open();
+        let closed = ClosedMultiRange::<i8>::EMPTY;
+        let non_empty = ClosedNonEmptyMultiRange::from(ClosedNonEmptyRange { start: 0i8, end: 4 });
+
+        let _: MultiRange<i8> = open.intersect(&open);
+        let _: ClosedMultiRange<i8> = open.intersect(&closed);
+        let _: ClosedMultiRange<i8> = open.intersect(&non_empty);
+        let _: ClosedMultiRange<i8> = closed.intersect(&open);
+        let _: ClosedMultiRange<i8> = non_empty.intersect(&non_empty);
+
+        let _: MultiRange<i8> = open.union(&non_empty);
+        let _: MultiRange<i8> = non_empty.union(&open);
+        let _: ClosedMultiRange<i8> = closed.union(&closed);
+        let _: ClosedNonEmptyMultiRange<i8> = closed.union(&non_empty);
+        let _: ClosedNonEmptyMultiRange<i8> = non_empty.union(&closed);
+
+        let _: MultiRange<i8> = open.subtract(&non_empty);
+        let _: ClosedMultiRange<i8> = closed.subtract(&open);
+        let _: ClosedMultiRange<i8> = non_empty.subtract(&open);
+
+        let _: MultiRange<i8> = non_empty.complement();
+    }
 
     #[test]
     fn test_remove_nothing() {

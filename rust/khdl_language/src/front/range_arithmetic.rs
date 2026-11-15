@@ -4,8 +4,8 @@
 
 use crate::mid::ir::IrBoolBinaryOp;
 use crate::util::big_int::{BigInt, BigUint};
-use crate::util::range::{ClosedNonEmptyRange, Range};
-use crate::util::range_multi::{AnyMultiRange, ClosedNonEmptyMultiRange, MultiRange};
+use crate::util::range::ClosedNonEmptyRange;
+use crate::util::range_multi::{AnyMultiRange, ClosedNonEmptyMultiRange, MultiRangeOps};
 use itertools::{Itertools, chain};
 use std::cmp::{max, min};
 
@@ -365,11 +365,10 @@ fn wrap_multi_unary<A: Ord, R: Ord + Clone>(
     a: &ClosedNonEmptyMultiRange<A>,
     f: impl Fn(ClosedNonEmptyRange<&A>) -> ClosedNonEmptyRange<R>,
 ) -> ClosedNonEmptyMultiRange<R> {
-    let mut result = MultiRange::EMPTY;
-    for r in a.ranges() {
-        result = result.union(&MultiRange::from(Range::from(f(r))));
-    }
-    ClosedNonEmptyMultiRange::try_from(result).unwrap()
+    a.ranges()
+        .map(|r| ClosedNonEmptyMultiRange::from(f(r)))
+        .reduce(|x, y| x.union(&y))
+        .unwrap()
 }
 
 fn wrap_multi_binary<A: Ord, B: Ord, R: Ord + Clone>(
@@ -377,13 +376,11 @@ fn wrap_multi_binary<A: Ord, B: Ord, R: Ord + Clone>(
     b: &ClosedNonEmptyMultiRange<B>,
     f: impl Fn(ClosedNonEmptyRange<&A>, ClosedNonEmptyRange<&B>) -> ClosedNonEmptyRange<R>,
 ) -> ClosedNonEmptyMultiRange<R> {
-    let mut result = MultiRange::EMPTY;
-    for r_a in a.ranges() {
-        for r_b in b.ranges() {
-            result = result.union(&MultiRange::from(Range::from(f(r_a, r_b))));
-        }
-    }
-    ClosedNonEmptyMultiRange::try_from(result).unwrap()
+    a.ranges()
+        .cartesian_product(b.ranges().collect_vec())
+        .map(|(r_a, r_b)| ClosedNonEmptyMultiRange::from(f(r_a, r_b)))
+        .reduce(|x, y| x.union(&y))
+        .unwrap()
 }
 
 // for arithmetic, reasoning about min/max(inclusive) is easier than start/end(exclusive)

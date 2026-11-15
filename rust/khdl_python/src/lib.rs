@@ -40,7 +40,7 @@ use khdl_language::util::big_int::BigInt;
 use khdl_language::util::nd_array::{NdArray, NdArrayShape};
 use khdl_language::util::pool::ThreadPool;
 use khdl_language::util::range::{NonEmptyRange, Range as RustRange, RangeOpen};
-use khdl_language::util::range_multi::{AnyMultiRange, ClosedMultiRange, MultiRange as RustMultiRange};
+use khdl_language::util::range_multi::{AnyMultiRange, ClosedMultiRange, MultiRange as RustMultiRange, MultiRangeOps};
 use khdl_language::util::{NON_ZERO_USIZE_ONE, get_num_cpus};
 use khdl_util::constants::{DUMMY_FILE_PYTHON, DUMMY_FILE_PYTHON_CONTENT};
 use khdl_util::io::{IoAction, IoErrorExt, IoErrorWithPath, read_file_to_string};

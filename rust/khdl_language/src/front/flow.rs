@@ -27,7 +27,7 @@ use crate::util::intern::{Id, Interner, MaybeId};
 use crate::util::iter::IterExt;
 use crate::util::lattice::{Lattice, LatticeMerge};
 use crate::util::range::RangeEmpty;
-use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange};
+use crate::util::range_multi::{ClosedNonEmptyMultiRange, MultiRangeOps};
 use crate::util::{NON_ZERO_USIZE_ONE, ResultExt};
 use indexmap::{IndexMap, IndexSet};
 use itertools::{Itertools, zip_eq};
@@ -1207,9 +1207,7 @@ impl<'p> FlowHardware<'p> {
                             return Err(diags.report_error_internal(span, "combining bool and int implication"));
                         }
                         ImplicationKind::IntIn(prev_range) => {
-                            let intersect =
-                                ClosedMultiRange::from(prev_range.clone()).intersect(impl_range.as_multi_range());
-                            match ClosedNonEmptyMultiRange::try_from(intersect) {
+                            match ClosedNonEmptyMultiRange::try_from(prev_range.intersect(&impl_range)) {
                                 Ok(new_range) => new_range,
                                 Err(RangeEmpty) => return Ok(Err(Contradiction)),
                             }

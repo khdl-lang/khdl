@@ -56,7 +56,7 @@ use crate::util::intern::Id;
 use crate::util::iter::IterExt;
 use crate::util::nd_array::NdArray;
 use crate::util::range::{ClosedNonEmptyRange, NonEmptyRange, Range, RangeEmpty, RangeOpen};
-use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange, MultiRange};
+use crate::util::range_multi::{AnyMultiRange, ClosedMultiRange, ClosedNonEmptyMultiRange, MultiRange, MultiRangeOps};
 use itertools::{Either, zip_eq};
 use std::sync::Arc;
 use unwrap_match::unwrap_match;
@@ -3254,7 +3254,7 @@ fn implications_equality(
     right_range: ClosedNonEmptyMultiRange<BigInt>,
 ) -> Result<BoolImplications, bool> {
     // compute common range
-    let range_eq = ClosedMultiRange::from(left_range.clone()).intersect(right_range.as_multi_range());
+    let range_eq = left_range.intersect(&right_range);
     let range_eq = ClosedNonEmptyMultiRange::try_from(range_eq).map_err(|_: RangeEmpty| false)?;
 
     let mut result = BoolImplications::NONE;
@@ -3268,7 +3268,7 @@ fn implications_equality(
 
         // not equal and other single => value is not that single value
         if let Some(other_single) = other_range.as_single() {
-            let range_neq = ClosedMultiRange::from(range.clone()).subtract(&MultiRange::single(other_single.clone()));
+            let range_neq = range.subtract(&MultiRange::single(other_single.clone()));
             let range_neq = ClosedNonEmptyMultiRange::try_from(range_neq).map_err(|_: RangeEmpty| true)?;
             if let Some(version) = version {
                 result
