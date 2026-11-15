@@ -504,9 +504,16 @@ def test_imply_assume():
     assert cap.prints == ["int(0..4)\n"]
 
 
-# TODO test cases where if an if statement in between that does not assign, one that does assign, ...
-# TODO test const value merging if both sides assign the same constant
-# TODO const value merging if one side assigns and the other implies the same constant
+def test_imply_assume_contradiction():
+    for body in ["assert_assume(p < 0);", "if (p < 2) { assert_assume(p > 5); }"]:
+        src = f"""
+        module top ports(p: in async uint(0..8)) {{
+            comb {{ {body} }}
+        }}
+        """
+        with diag_error("contradiction due to assume"):
+            _ = compile_custom(src).resolve("top.top")
+
 
 def test_imply_assignment_breaks_connection():
     """Test that assigning a new value to a variable breaks previous implications."""

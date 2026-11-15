@@ -265,8 +265,7 @@ impl CompileItemContext<'_, '_> {
                 let cond = match cond {
                     MaybeCompile::Compile(cond) => {
                         return if !cond {
-                            // should have been caught by the preceding assert
-                            Err(diags.report_error_internal(expr_span, "assuming false condition"))
+                            Err(diags.report_error_simple("contradiction due to assume", expr_span, "assumption here"))
                         } else {
                             // maybe emit a warning?
                             Ok(Value::unit())
