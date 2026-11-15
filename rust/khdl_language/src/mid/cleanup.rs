@@ -124,7 +124,7 @@ fn inline_vars_process(large: &mut IrLargeArena, block: &mut IrBlock) {
 fn inline_vars_block(large: &mut IrLargeArena, state: &mut VarState, next_version: &mut Counter, block: &mut IrBlock) {
     let IrBlock { statements } = block;
 
-    for stmt in statements {
+    statements.retain_mut(|stmt| {
         match &mut stmt.inner {
             IrStatement::Assign(IrAssignmentTarget { base, steps }, source) => {
                 // visit expressions in steps
@@ -147,6 +147,18 @@ fn inline_vars_block(large: &mut IrLargeArena, state: &mut VarState, next_versio
 
                 // visit source expression
                 inline_vars_expr(large, state, source);
+
+                // skip useless assignments
+                // TODO also count writes that are never read afterwards?
+                let source_as_base = match *source {
+                    IrExpression::Signal(s) => Some(IrSignalOrVariable::Signal(s)),
+                    IrExpression::Variable(s) => Some(IrSignalOrVariable::Variable(s)),
+                    _ => None,
+                };
+                if steps.is_empty() && source_as_base == Some(*base) {
+                    // do not retain
+                    return false;
+                }
 
                 // record assignment
                 if let IrSignalOrVariable::Variable(base) = *base {
@@ -200,7 +212,10 @@ fn inline_vars_block(large: &mut IrLargeArena, state: &mut VarState, next_versio
             IrStatement::Print(pieces) => inline_vars_string(large, state, pieces),
             IrStatement::AssertFailed => {}
         }
-    }
+
+        // retain by default
+        true
+    })
 }
 
 fn inline_vars_string(large: &mut IrLargeArena, state: &VarState, s: &mut IrString) {

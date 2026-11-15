@@ -219,6 +219,7 @@ pub struct VariableInfo {
     pub mutable: bool,
     pub ty: Option<Spanned<Type>>,
 
+    // TODO remove once IR cleanup is good enough
     /// If set, branch joining will always use this IR variable as the result.
     /// This only works if all values are guaranteed to have the exact right type for this variable,
     ///   and nothing else will use this variable at any point.
