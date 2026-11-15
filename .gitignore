@@ -3,5 +3,5 @@
 /.vscode/
 /python/venv/
 __pycache__/
-.venv/
+.venv*/
 /website/dist/

@@ -1,38 +1,61 @@
 #!/usr/bin/env bash
 set -ue
 
-# Run all tests with coverage and generate a report
+# Run all rust and python tests with coverage instrumentation and generate a combined report.
 # Based on:
 # * https://github.com/cjermain/rust-python-coverage
 # * https://github.com/taiki-e/cargo-llvm-cov
+#
+# All instrumented artifacts (cargo build outputs, profraw files, reports and the python venv) live in separate
+# directories, so switching between this script and normal test runs does not cause either one to rebuild everything.
 
-# TODO why does this keep rebuilding? do we need a separate cargo dir?
-RUST_MANIFEST_PATH="$PWD/rust/Cargo.toml"
+cd "$(dirname "$0")"/..
+ROOT="$PWD"
+RUST_MANIFEST_PATH="$ROOT/rust/Cargo.toml"
+COV_DIR="$ROOT/rust/target/llvm-cov-target"
 
-# setup environment variables
+export CARGO_TARGET_DIR="$COV_DIR"
+export UV_PROJECT_ENVIRONMENT="$ROOT/python/.venv-coverage"
+
+# Set up instrumentation environment variables (RUSTFLAGS, LLVM_PROFILE_FILE, ...).
 # shellcheck disable=SC1090
-source <(cargo llvm-cov --manifest-path "$RUST_MANIFEST_PATH" show-env --export-prefix)
-export CARGO_TARGET_DIR=$CARGO_LLVM_COV_TARGET_DIR
-export CARGO_INCREMENTAL=1
+source <(cargo llvm-cov --manifest-path "$RUST_MANIFEST_PATH" show-env --export-prefix 2>/dev/null)
 
-# remove old coverage data
-cargo llvm-cov --manifest-path "$RUST_MANIFEST_PATH" clean --workspace
+# Remove old coverage data, but keep build artifacts.
+# (Not using `cargo llvm-cov clean`, even with `--profraw-only` it causes workspace crates to be rebuilt.)
+rm -f "$COV_DIR"/*.profraw
 
-# run rust tests
-(
-  cd rust && (cargo test || true)
-)
+# Run tests, continuing on failure so we still get a report.
+FAILED=()
 
-# run python tests
-(
-  cd python && (uv run pytest -n auto src/khdl_sandbox || true)
-)
+echo "=== Running rust tests ==="
+(cd "$ROOT/rust" && cargo test) || FAILED+=("rust")
 
-# report coverage
-IGNORE_REGEX="^$PWD/rust/(khdl_lsp_server|khdl_bin|khdl_wasm)/src/"
+echo "=== Running python tests ==="
+(cd "$ROOT/python" && uv run pytest -n auto) || FAILED+=("python")
 
-cargo llvm-cov --manifest-path "$RUST_MANIFEST_PATH" report --html --ignore-filename-regex "$IGNORE_REGEX"
-cargo llvm-cov --manifest-path "$RUST_MANIFEST_PATH" report --text --ignore-filename-regex "$IGNORE_REGEX" \
-  > "$CARGO_LLVM_COV_TARGET_DIR"/llvm-cov/coverage.txt
+# Generate reports.
+echo "=== Generating coverage report ==="
+IGNORE_REGEX="^$ROOT/rust/(khdl_lsp_server|khdl_bin|khdl_wasm|fuzz)/"
+REPORT_ARGS=(--manifest-path "$RUST_MANIFEST_PATH" --ignore-filename-regex "$IGNORE_REGEX")
+REPORT_DIR="$COV_DIR/llvm-cov"
 
-echo "Coverage report is available at file://$CARGO_LLVM_COV_TARGET_DIR/llvm-cov/html/index.html"
+cargo llvm-cov report "${REPORT_ARGS[@]}" --html --output-dir "$REPORT_DIR"
+cargo llvm-cov report "${REPORT_ARGS[@]}" --text --output-path "$REPORT_DIR/coverage.txt"
+cargo llvm-cov report "${REPORT_ARGS[@]}" --summary-only --output-path "$REPORT_DIR/summary.txt"
+
+# Print a short summary.
+echo
+echo "=== Coverage summary ==="
+head -n 2 "$REPORT_DIR/summary.txt"
+grep '^TOTAL' "$REPORT_DIR/summary.txt"
+echo
+echo "HTML report:      file://$REPORT_DIR/html/index.html"
+echo "Per-file summary: $REPORT_DIR/summary.txt"
+echo "Annotated source: $REPORT_DIR/coverage.txt"
+
+if [ ${#FAILED[@]} -ne 0 ]; then
+  echo
+  echo "WARNING: some tests failed: ${FAILED[*]}"
+  exit 1
+fi

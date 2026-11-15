@@ -45,4 +45,5 @@ cache-keys = [
     { file = "../**/*.pyi" },
     { file = "../khdl_language/src/back/verilog_keywords.txt" },
     { file = "../khdl_language/src/back/verilator_template.cpp" },
+    { env = "CARGO_LLVM_COV" },
 ]
