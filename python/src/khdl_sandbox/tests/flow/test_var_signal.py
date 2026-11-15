@@ -1,11 +1,10 @@
-from pathlib import Path
-
 import khdl
+from pathlib import Path
 
 from khdl_sandbox.common.util import compile_custom, diag_error
 
 
-def test_read_const_from_signal(tmp_dir: Path):
+def test_read_const_from_signal():
     src = """
     module top ports(clk: in clock, p: out async uint(8)) {
         wire w: uint(8);
@@ -31,7 +30,7 @@ def test_read_const_from_signal(tmp_dir: Path):
     _ = c.resolve("top.top")
 
 
-def test_read_const_from_signal_after_step(tmp_dir: Path):
+def test_read_const_from_signal_after_step():
     src = """
     module top ports(clk: in clock) {
         wire w: [2]uint(8);
@@ -49,7 +48,7 @@ def test_read_const_from_signal_after_step(tmp_dir: Path):
     _ = c.resolve("top.top")
 
 
-def test_read_range_from_signal(tmp_dir: Path):
+def test_read_range_from_signal():
     src = """
     module top ports(p: out async uint(8), q: in async uint(4)) {
         comb {
@@ -62,34 +61,30 @@ def test_read_range_from_signal(tmp_dir: Path):
     _ = c.resolve("top.top")
 
 
-# TODO test that signals are immediately read back instead of only the next cycle
-# def test_signal_readback(tmp_dir: Path):
-#     src = """
-#     module top ports(clk: in clock, x: in sync(clk) uint(8), y: out sync(clk) uint(8)) {
-#         reg out y = undef;
-#         clocked(clk) {
-#             y = x;
-#             y = 255 - y;
-#         }
-#     }
-#     """
-#     c = compile_custom(src)
-#     foo: khdl.Module = c.resolve("top.top")
-#     print(foo.as_verilog())
-#     foo_inst = foo.as_verilated(tmp_dir).instance()
-#
-#     ports = foo_inst.ports
-#
-#     def cycle():
-#         foo_inst.step(1)
-#         ports.clk = 1
-#         foo_inst.step(1)
-#         ports.clk = 0
-#
-#     ports.clk = 0
-#     ports.x = 0
-#     cycle()
-#     assert ports.y == 255
+def test_signal_readback(tmp_dir: Path):
+    # check that signals written in a clocked block are immediately read back, instead of only in the next cycle
+    src = """
+    module top ports(clk: in clock, x: in sync(clk) uint(8), y: out sync(clk) uint(8)) {
+        clocked(clk) {
+            reg wire y = undef;
+            y = x;
+            y = 255 - y;
+        }
+    }
+    """
+    inst = compile_custom(src).resolve_module("top.top").as_verilated(tmp_dir).instance()
+    ports = inst.ports
+
+    ports.clk = False
+    inst.step(1)
+
+    for x in [0, 1, 100, 255]:
+        ports.x = x
+        ports.clk = True
+        inst.step(1)
+        ports.clk = False
+        inst.step(1)
+        assert ports.y == 255 - x
 
 
 def test_write_after_read_var(tmp_dir: Path):
