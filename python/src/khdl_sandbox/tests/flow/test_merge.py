@@ -175,11 +175,15 @@ def test_merge_struct_non_hardware_field_same():
         comb {
             var a = S.new(s="a", x=0);
             if (c) { a = S.new(s="a", x=y); }
-            print(a);
+            val s = a.s;
+            const { print(s); }
         }
     }
     """
-    compile_custom(src).resolve("top.top")
+    c = compile_custom(src)
+    with c.capture_prints() as cap:
+        _ = c.resolve_module("top.top")
+    assert cap.prints == ["a\n"]
 
 
 def test_merge_struct_non_hardware_field_different():
@@ -337,3 +341,20 @@ def test_merge_signal_compile(tmp_dir: Path):
         inst.ports.c = c
         inst.step(1)
         assert inst.ports.y == ([3, 4] if c else [1, 2])
+
+
+def test_merge_compile_field_stays_compile():
+    # TODO also allow v.0 in a constant context
+    src = """
+        module top ports(x: in async bool, c: in async bool) {
+            comb {
+                var v = (false, x);
+                if (c) {
+                    v = (false, false);
+                }
+                val c = v.0;
+                const _ = c;
+            }
+        }
+    """
+    _ = compile_custom(src).resolve_module("top.top")
