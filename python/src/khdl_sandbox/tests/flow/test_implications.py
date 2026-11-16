@@ -140,7 +140,7 @@ def test_implied_type_int_int():
 def test_implied_type_operators():
     check_unary_cond("0..8", "2 <= p && p < 6", "2..6", "0..2, 6..8")
     check_unary_cond("0..8", "p < 2 || 6 <= p", "0..2, 6..8", "2..6")
-    check_unary_cond("0..8", "2 <= p ^^ p < 6", "0..8", "0..8")
+    check_unary_cond("0..8", "2 <= p ^^ p < 6", "0..2, 6..8", "2..6")
     check_unary_cond("0..8", "!(2 <= p)", "0..2", "2..8")
 
 
@@ -656,3 +656,21 @@ def test_function_return_implications():
     }
     """
     compile_custom(src).resolve("top.top")
+
+
+def test_implied_xor():
+    check_unary_cond("0..8", "(p < 4) ^^ (p < 2)", "2..4", "0..2, 4..8")
+    check_unary_cond("0..8", "(p < 4) ^ (p < 2)", "2..4", "0..2, 4..8")
+    check_unary_cond("0..8", "!((p < 4) ^^ (p < 2))", "0..2, 4..8", "2..4")
+    # contradictions, these become compile-time constants
+    check_unary_cond("0..8", "(p < 4) ^^ (p < 4)", None, "0..8")
+    check_unary_cond("0..8", "(p < 4) ^^ (p >= 4)", "0..8", None)
+
+
+def test_implied_bool_eq():
+    check_unary_cond("0..8", "(p < 4) != (p < 2)", "2..4", "0..2, 4..8")
+    check_unary_cond("0..8", "(p < 4) == (p < 2)", "0..2, 4..8", "2..4")
+    # contradictions, these become compile-time constants
+    check_unary_cond("0..8", "(p < 4) == (p < 4)", "0..8", None)
+    check_unary_cond("0..8", "(p < 4) != (p < 4)", None, "0..8")
+    check_unary_cond("0..8", "(p < 4) == (p >= 4)", None, "0..8")

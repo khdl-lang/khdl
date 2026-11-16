@@ -115,6 +115,35 @@ impl BoolImplications {
         })
     }
 
+    pub fn xor(&self, other: &Self) -> Result<Self, bool> {
+        fn branch_or_arms(
+            a: Result<ImplicationMap, Contradiction>,
+            b: Result<ImplicationMap, Contradiction>,
+        ) -> Result<ImplicationMap, Contradiction> {
+            match (a, b) {
+                (Ok(a), Ok(b)) => Ok(branch_or(&a, &b)),
+                (Ok(x), Err(Contradiction)) | (Err(Contradiction), Ok(x)) => Ok(x),
+                (Err(Contradiction), Err(Contradiction)) => Err(Contradiction),
+            }
+        }
+
+        let if_true = branch_or_arms(
+            branch_and(&self.if_true, &other.if_false),
+            branch_and(&self.if_false, &other.if_true),
+        );
+        let if_false = branch_or_arms(
+            branch_and(&self.if_true, &other.if_true),
+            branch_and(&self.if_false, &other.if_false),
+        );
+
+        match (if_true, if_false) {
+            (Ok(if_true), Ok(if_false)) => Ok(BoolImplications { if_true, if_false }),
+            (Ok(_), Err(Contradiction)) => Err(true),
+            (Err(Contradiction), Ok(_)) => Err(false),
+            _ => unreachable!(),
+        }
+    }
+
     pub fn join(&self, other: &Self) -> Self {
         BoolImplications {
             if_true: branch_or(&self.if_true, &other.if_true),

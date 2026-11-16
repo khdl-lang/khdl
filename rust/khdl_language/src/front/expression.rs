@@ -2687,36 +2687,40 @@ pub fn eval_binary_bool_typed(
         }
 
         // full hardware
-        (MaybeCompile::Hardware(left), MaybeCompile::Hardware(right)) => {
-            let implications = match op {
-                IrBoolBinaryOp::And => match left.implications.and(&right.implications) {
-                    Ok(implications) => implications,
-                    Err(Contradiction) => return MaybeCompile::Compile(false),
-                },
-                IrBoolBinaryOp::Or => match left.implications.or(&right.implications) {
-                    Ok(implications) => implications,
-                    Err(Contradiction) => return MaybeCompile::Compile(true),
-                },
-                IrBoolBinaryOp::Xor => BoolImplications::NONE,
-            };
-
-            let expr = HardwareValue {
-                ty: TypeBool,
-                domain: left.value.domain.join(right.value.domain),
-                expr: large.push_expr(IrExpressionLarge::BoolBinaryScalar(
-                    op,
-                    left.value.expr,
-                    right.value.expr,
-                )),
-            };
-
-            MaybeCompile::Hardware(HardwareValueWithImplications {
-                value: expr,
-                version: None,
-                implications,
-            })
-        }
+        (MaybeCompile::Hardware(left), MaybeCompile::Hardware(right)) => build_binary_bool_gate(
+            large,
+            left,
+            right,
+            |l, r| match op {
+                IrBoolBinaryOp::And => l.and(r).map_err(|_: Contradiction| false),
+                IrBoolBinaryOp::Or => l.or(r).map_err(|_: Contradiction| true),
+                IrBoolBinaryOp::Xor => l.xor(r),
+            },
+            |l, r| IrExpressionLarge::BoolBinaryScalar(op, l, r),
+        ),
     }
+}
+
+fn build_binary_bool_gate(
+    large: &mut IrLargeArena,
+    left: HardwareValueWithImplications<TypeBool>,
+    right: HardwareValueWithImplications<TypeBool>,
+    op_implications: impl FnOnce(&BoolImplications, &BoolImplications) -> Result<BoolImplications, bool>,
+    op_ir: impl FnOnce(IrExpression, IrExpression) -> IrExpressionLarge,
+) -> MaybeCompile<bool, HardwareValueWithImplications<TypeBool>> {
+    let implications = match op_implications(&left.implications, &right.implications) {
+        Ok(implications) => implications,
+        Err(result) => return MaybeCompile::Compile(result),
+    };
+    MaybeCompile::Hardware(HardwareValueWithImplications {
+        value: HardwareValue {
+            ty: TypeBool,
+            domain: left.value.domain.join(right.value.domain),
+            expr: large.push_expr(op_ir(left.value.expr, right.value.expr)),
+        },
+        version: None,
+        implications,
+    })
 }
 
 fn build_unary_bool_gate(
@@ -2867,16 +2871,19 @@ fn eval_binary_eq_recurse(
                 | (MaybeCompile::Hardware(v), MaybeCompile::Compile(c)) => {
                     build_unary_bool_gate(large, v, |b| (b == c) == eq)
                 }
-                (MaybeCompile::Hardware(left), MaybeCompile::Hardware(right)) => {
-                    let op = if eq { IrBoolCompareOp::Eq } else { IrBoolCompareOp::Neq };
-                    let expr = IrExpressionLarge::BoolCompareScalar(op, left.value.expr, right.value.expr);
-                    let value = HardwareValue {
-                        ty: TypeBool,
-                        domain: left.value.domain.join(right.value.domain),
-                        expr: large.push_expr(expr),
-                    };
-                    MaybeCompile::Hardware(HardwareValueWithImplications::simple(value))
-                }
+                (MaybeCompile::Hardware(left), MaybeCompile::Hardware(right)) => build_binary_bool_gate(
+                    large,
+                    left,
+                    right,
+                    |l, r| match l.xor(r) {
+                        Ok(implications) => Ok(if eq { implications.not() } else { implications }),
+                        Err(result_xor) => Err(if eq { !result_xor } else { result_xor }),
+                    },
+                    |l, r| {
+                        let op = if eq { IrBoolCompareOp::Eq } else { IrBoolCompareOp::Neq };
+                        IrExpressionLarge::BoolCompareScalar(op, l, r)
+                    },
+                ),
             };
             return Ok(result);
         }
