@@ -383,7 +383,7 @@ impl CompileItemContext<'_, '_> {
         span_call: Span,
         function: &FunctionValue,
         args: CallArgs<'_, '_, '_>,
-    ) -> DiagResult<Value> {
+    ) -> DiagResult<ValueWithImplications> {
         let refs = self.refs;
         let diags = self.refs.diags;
 
@@ -416,14 +416,21 @@ impl CompileItemContext<'_, '_> {
                 } = &**function;
                 self.call_user_function(flow, *span_decl, scope_captured, params, body, span_call, None, args)
             }
-            FunctionValue::Bits(function) => self.call_bits_function(flow, span_call, span_target, function, args),
-            FunctionValue::RangeMethod(function) => self.call_range_method(flow, span_target, function, args),
-            &FunctionValue::StructNew(struct_elab) => self.call_struct_new(flow, struct_elab, args),
+            FunctionValue::Bits(function) => self
+                .call_bits_function(flow, span_call, span_target, function, args)
+                .map(ValueWithImplications::simple),
+            FunctionValue::RangeMethod(function) => self
+                .call_range_method(flow, span_target, function, args)
+                .map(ValueWithImplications::simple),
+            &FunctionValue::StructNew(struct_elab) => self
+                .call_struct_new(flow, struct_elab, args)
+                .map(ValueWithImplications::simple),
             &FunctionValue::StructNewInfer(func_unique) => match *expected_ty {
                 Type::Struct(expected_elab) => {
                     let expected_info = self.refs.shared.elaboration_arenas.struct_info(expected_elab);
                     if expected_info.unique == func_unique {
                         self.call_struct_new(flow, expected_elab, args)
+                            .map(ValueWithImplications::simple)
                     } else {
                         Err(error_unique_mismatch(
                             "struct",
@@ -437,9 +444,9 @@ impl CompileItemContext<'_, '_> {
                 Type::Any => Err(err_infer_any("struct", func_unique.id().span())),
                 _ => Err(err_infer_mismatch("struct", func_unique.id().span())),
             },
-            &FunctionValue::EnumNew(enum_elab, variant_index) => {
-                self.call_enum_new(flow, span_call, enum_elab, variant_index, args)
-            }
+            &FunctionValue::EnumNew(enum_elab, variant_index) => self
+                .call_enum_new(flow, span_call, enum_elab, variant_index, args)
+                .map(ValueWithImplications::simple),
             &FunctionValue::EnumNewInfer(func_unique, variant_id) => match expected_ty {
                 &Type::Enum(expected_elab) => {
                     let expected_info = self.refs.shared.elaboration_arenas.enum_info(expected_elab);
@@ -447,6 +454,7 @@ impl CompileItemContext<'_, '_> {
                     if expected_info.unique == func_unique {
                         let variant_index = expected_info.variant_index(refs, Spanned::new(span_target, variant_id))?;
                         self.call_enum_new(flow, span_call, expected_elab, variant_index, args)
+                            .map(ValueWithImplications::simple)
                     } else {
                         Err(error_unique_mismatch(
                             "enum",
@@ -469,7 +477,7 @@ impl CompileItemContext<'_, '_> {
         span_call: Span,
         method: &BoundMethod<Value>,
         args: CallArgs<'_, '_, '_>,
-    ) -> DiagResult<Value> {
+    ) -> DiagResult<ValueWithImplications> {
         // TODO propagate self type too
         let BoundMethod {
             self_type: _,
@@ -589,7 +597,7 @@ impl CompileItemContext<'_, '_> {
         span_call: Span,
         arg_self: Option<Spanned<Value>>,
         args: CallArgs<'_, '_, '_>,
-    ) -> DiagResult<Value> {
+    ) -> DiagResult<ValueWithImplications> {
         let entry = StackEntry::FunctionCall(span_call);
         self.recurse(entry, |s| {
             s.call_user_function_inner(flow, span_decl, scope_captured, params, body, arg_self, args)
@@ -608,7 +616,7 @@ impl CompileItemContext<'_, '_> {
         // args
         arg_self: Option<Spanned<Value>>,
         args: CallArgs<'_, '_, '_>,
-    ) -> DiagResult<Value> {
+    ) -> DiagResult<ValueWithImplications> {
         self.refs.check_should_stop(span_decl)?;
 
         // decide whether to allow hardware/reference values
@@ -743,7 +751,7 @@ impl CompileItemContext<'_, '_> {
                         Some(param_values),
                         Spanned::new(body.span, item_body),
                     )?;
-                    Ok(Value::from(value))
+                    Ok(ValueWithImplications::simple(Value::from(value)))
                 }
                 &FunctionBody::FunctionBodyBlockOwned { ref body, ret_ty } => {
                     slf.run_function_body_block(flow, scope_params, span_decl, ret_ty, body)
@@ -763,7 +771,7 @@ impl CompileItemContext<'_, '_> {
         span_decl: Span,
         ret_ty: Option<Expression>,
         body: &Block<BlockStatement>,
-    ) -> DiagResult<Value> {
+    ) -> DiagResult<ValueWithImplications> {
         // evaluate return type
         let return_type = ret_ty
             .map(|ret_ty| self.eval_expression_as_ty(scope, flow, ret_ty))
@@ -1009,7 +1017,7 @@ fn check_function_end(
     body_span: Span,
     return_entry: &ReturnEntry,
     end: BlockEnd,
-) -> DiagResult<Value> {
+) -> DiagResult<ValueWithImplications> {
     let diags = refs.diags;
 
     // some of these should be impossible, but checking again here is redundant
@@ -1032,12 +1040,12 @@ fn check_function_end(
                 .map_err(|_: DiagError| diags.report_error_internal(body_span, "failed to evaluate return value"))?
         } else {
             // normal return with unit return type, return unit
-            Value::unit()
+            ValueWithImplications::simple(Value::unit())
         }
     } else {
         // the end of the body might be reachable, this is only okay for functions without a return type
         match return_entry.return_type {
-            None => Value::unit(),
+            None => ValueWithImplications::simple(Value::unit()),
             Some(return_type) => {
                 let diag = DiagnosticError::new(
                     "missing return in function",
@@ -1053,7 +1061,7 @@ fn check_function_end(
             }
         }
     };
-    Ok(value.into_value())
+    Ok(value)
 }
 
 impl Eq for FunctionValue {}

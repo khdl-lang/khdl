@@ -914,8 +914,7 @@ impl<'a> CompileItemContext<'a, '_> {
 
                 // eval call
                 let result = self.eval_call(flow, expected_ty, expr.span, target.as_ref(), args)?;
-
-                LrValue::Right(ValueWithImplications::simple(result))
+                LrValue::Right(result)
             }
             &ExpressionKind::UnsafeValueWithDomain(value, domain) => {
                 // evaluate value
@@ -1078,7 +1077,7 @@ impl<'a> CompileItemContext<'a, '_> {
         expr_span: Span,
         target: Spanned<&Value>,
         args: CallArgs<'_, '_, '_>,
-    ) -> DiagResult<Value> {
+    ) -> DiagResult<ValueWithImplications> {
         let refs = self.refs;
         let diags = refs.diags;
 
@@ -1086,7 +1085,7 @@ impl<'a> CompileItemContext<'a, '_> {
             // typeof operator
             Value::Simple(SimpleCompileValue::Type(Type::Type)) => {
                 let ty = self.eval_type_of(flow, target.span, args)?;
-                Ok(Value::new_ty(ty))
+                Ok(ValueWithImplications::simple(Value::new_ty(ty)))
             }
 
             // normal function
@@ -1101,12 +1100,12 @@ impl<'a> CompileItemContext<'a, '_> {
             // constrain int type
             Value::Simple(SimpleCompileValue::Type(Type::Int(range))) => {
                 let result = self.eval_int_ty_call(flow, expr_span, Spanned::new(target.span, range), args)?;
-                Ok(Value::new_ty(result))
+                Ok(ValueWithImplications::simple(Value::new_ty(result)))
             }
             // constraint tuple type
             Value::Simple(SimpleCompileValue::Type(Type::Tuple(None))) => {
                 let result = self.eval_tuple_ty_call(flow, target.span, args)?;
-                Ok(Value::new_ty(result))
+                Ok(ValueWithImplications::simple(Value::new_ty(result)))
             }
 
             // not a valid call target

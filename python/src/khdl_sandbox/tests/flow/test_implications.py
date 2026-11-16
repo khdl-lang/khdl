@@ -633,3 +633,26 @@ def test_implied_contradiction_int():
     }
     """
     compile_custom(src).resolve("top.top")
+
+
+def test_function_return_implications():
+    src = """
+    fn small(x: uint(0..8)) -> bool {
+        return x < 4;
+    }
+    fn wrap(x: uint(0..8)) -> bool {
+        val r = small(x);
+        return r;
+    }
+    module top ports(p: in async uint(0..8)) {
+        comb {
+            if (small(p)) {
+                val v: uint(0..4) = p;
+            }
+            if (!wrap(p)) {
+                val v: uint(4..8) = p;
+            }
+        }
+    }
+    """
+    compile_custom(src).resolve("top.top")
