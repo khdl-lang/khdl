@@ -26,8 +26,8 @@ use crate::front::value::{
     ValueCommon,
 };
 use crate::mid::ir::{
-    IrArrayLiteralElement, IrBoolBinaryOp, IrBoolCompareOp, IrExpression, IrExpressionLarge, IrIntArithmeticOp,
-    IrIntCompareOp, IrLargeArena, IrType,
+    IrArrayLiteralElement, IrAssignmentTarget, IrBoolBinaryOp, IrBoolCompareOp, IrExpression, IrExpressionLarge,
+    IrIntArithmeticOp, IrIntCompareOp, IrLargeArena, IrStatement, IrType, IrVariableInfo,
 };
 use crate::syntax::ast::{
     Args, ArrayComprehension, ArrayLiteralElement, BinaryOp, BlockExpression, DomainKind, DotIndexKind, Expression,
@@ -38,6 +38,7 @@ use crate::util::big_int::{AnyInt, BigInt, BigUint, IsZero};
 use crate::util::data::VecExt;
 use std::collections::VecDeque;
 
+use crate::front::block::BlockEnd;
 use crate::front::exit::ExitStack;
 use crate::front::extra::{ExtraCursor, ExtraScope};
 use crate::front::flow::Flow;
@@ -638,9 +639,22 @@ impl<'a> CompileItemContext<'a, '_> {
                 }
             },
             &ExpressionKind::BinaryOp(op, left, right) => {
-                let left = self.eval_expression_with_implications(scope, flow, &Type::Any, left);
-                let right = self.eval_expression_with_implications(scope, flow, &Type::Any, right);
-                let result = eval_binary_expression(refs, &mut self.large, expr.span, op, left?, right?)?;
+                let result = match op.inner {
+                    // short-circuiting operations
+                    BinaryOp::BoolAnd => {
+                        self.eval_binary_bool_short_circuit(scope, flow, expr.span, op.span, true, left, right)?
+                    }
+                    BinaryOp::BoolOr => {
+                        self.eval_binary_bool_short_circuit(scope, flow, expr.span, op.span, false, left, right)?
+                    }
+                    // normal operations
+                    _ => {
+                        let left = self.eval_expression_with_implications(scope, flow, &Type::Any, left)?;
+                        let right = self.eval_expression_with_implications(scope, flow, &Type::Any, right)?;
+                        eval_binary_expression(refs, &mut self.large, expr.span, op, left, right)?
+                    }
+                };
+
                 LrValue::Right(result)
             }
             &ExpressionKind::ArrayType {
@@ -1068,6 +1082,133 @@ impl<'a> CompileItemContext<'a, '_> {
             }
         };
         Ok(result)
+    }
+
+    fn eval_binary_bool_short_circuit(
+        &mut self,
+        scope: &Scope,
+        flow: &mut impl Flow,
+        expr_span: Span,
+        op_span: Span,
+        op_is_and: bool,
+        left: Expression,
+        right: Expression,
+    ) -> DiagResult<ValueWithImplications> {
+        let refs = self.refs;
+        let diags = refs.diags;
+        let op_reason = TypeContainsReason::Operator(op_span);
+
+        // map operation
+        let left_short = !op_is_and;
+        let op = if op_is_and {
+            IrBoolBinaryOp::And
+        } else {
+            IrBoolBinaryOp::Or
+        };
+
+        // eval left
+        let left_span = left.span;
+        let left = self.eval_expression_with_implications(scope, flow, &Type::Any, left)?;
+        let left = check_type_is_bool(refs, op_reason, left)?;
+
+        // compile-time short circuit and constant fold
+        let left = match left {
+            MaybeCompile::Compile(left) => {
+                let result = if left == left_short {
+                    Value::Simple(SimpleCompileValue::Bool(left))
+                } else {
+                    let right = self.eval_expression_with_implications(scope, flow, &Type::Any, right)?;
+                    check_type_is_bool(refs, op_reason, right)?.into()
+                };
+                return Ok(result);
+            }
+            MaybeCompile::Hardware(left) => left,
+        };
+
+        // hardware-time short circuit
+        // * create result var
+        let flow = flow.require_hardware(left_span, "hardware value")?;
+        let result_var = flow.new_ir_variable(IrVariableInfo {
+            ty: IrType::Bool,
+            debug_info_span: expr_span,
+            debug_info_id: Some("short_circuit".to_owned()),
+        });
+
+        // * `result = left`
+        let assignment = |expr: IrExpression| {
+            let target = IrAssignmentTarget::simple(result_var);
+            let stmt = IrStatement::Assign(target, expr);
+            Spanned::new(expr_span, stmt)
+        };
+        flow.push_ir_statement(assignment(left.value.expr));
+
+        // * build hardware `if (result != left_short) { ... }`
+        let cond = Spanned::new(
+            left_span,
+            HardwareValueWithImplications {
+                value: HardwareValue {
+                    ty: left.value.ty,
+                    domain: left.value.domain,
+                    expr: IrExpression::Variable(result_var),
+                },
+                version: left.version,
+                implications: left.implications.clone(),
+            },
+        );
+        let mut right_slot = None;
+        let end = self.elaborate_hardware_if(flow, expr_span, cond, |slf, flow, branch_cond| {
+            if branch_cond != left_short {
+                // * eval right
+                let right = slf.eval_expression_with_implications(scope, flow, &Type::Any, right)?;
+                let right = check_type_is_bool(refs, op_reason, right)?;
+
+                right_slot = Some(right.clone());
+
+                // * `result = right`
+                let right = match right {
+                    MaybeCompile::Compile(right) => IrExpression::Bool(right),
+                    MaybeCompile::Hardware(right) => right.value.expr.clone(),
+                };
+                flow.push_ir_statement(assignment(right));
+            }
+            Ok(BlockEnd::Normal)
+        })?;
+        end.unwrap_normal(diags, expr_span)?;
+
+        // right should have been evaluated
+        let right =
+            right_slot.ok_or_else(|| diags.report_error_internal(expr_span, "right should have been evaluated"))?;
+
+        // * build result
+        let left = HardwareValueWithImplications {
+            value: HardwareValue {
+                ty: left.value.ty,
+                domain: left.value.domain,
+                expr: IrExpression::Variable(result_var),
+            },
+            version: left.version,
+            implications: left.implications,
+        };
+
+        let mut result = match right {
+            MaybeCompile::Compile(right) => {
+                build_unary_bool_gate(&mut self.large, left, |left| op.eval_bool(left, right))
+            }
+            MaybeCompile::Hardware(right) => build_binary_bool_gate(
+                &mut self.large,
+                left,
+                right,
+                |left, right| BoolImplications::binary(op, left, right),
+                |left, right| IrExpressionLarge::BoolBinaryScalar(op, left, right),
+            ),
+        };
+
+        // the gate also built an IR expression, but we can just use the result variable instead
+        if let MaybeCompile::Hardware(result) = &mut result {
+            result.value.expr = IrExpression::Variable(result_var);
+        }
+
+        Ok(result.into())
     }
 
     pub fn eval_call(
@@ -1707,7 +1848,6 @@ impl<'a> CompileItemContext<'a, '_> {
             Value::Compound(MixedCompoundValue::Tuple(values)) => ForIterator::MixedTuple {
                 left: VecDeque::from(values),
             },
-
             Value::Hardware(HardwareValue {
                 ty: HardwareType::Tuple(ty_elements),
                 domain,
@@ -2691,11 +2831,7 @@ pub fn eval_binary_bool_typed(
             large,
             left,
             right,
-            |l, r| match op {
-                IrBoolBinaryOp::And => l.and(r).map_err(|_: Contradiction| false),
-                IrBoolBinaryOp::Or => l.or(r).map_err(|_: Contradiction| true),
-                IrBoolBinaryOp::Xor => l.xor(r),
-            },
+            |l, r| BoolImplications::binary(op, l, r),
             |l, r| IrExpressionLarge::BoolBinaryScalar(op, l, r),
         ),
     }

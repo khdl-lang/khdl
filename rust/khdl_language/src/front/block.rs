@@ -1008,7 +1008,7 @@ impl CompileItemContext<'_, '_> {
         })
     }
 
-    fn elaborate_hardware_if(
+    pub fn elaborate_hardware_if(
         &mut self,
         flow: &mut FlowHardware,
         span: Span,

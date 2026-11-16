@@ -4,7 +4,7 @@ use crate::front::domain::ValueDomain;
 use crate::front::flow::ValueVersion;
 use crate::front::types::{HardwareType, Type, TypeBool, Typed};
 use crate::front::value::{HardwareValue, MaybeCompile, MixedCompoundValue, SimpleCompileValue, Value, ValueCommon};
-use crate::mid::ir::{IrExpression, IrLargeArena};
+use crate::mid::ir::{IrBoolBinaryOp, IrExpression, IrLargeArena};
 use crate::syntax::pos::Span;
 use crate::util::big_int::BigInt;
 use crate::util::lattice::LatticeMerge;
@@ -101,17 +101,25 @@ impl BoolImplications {
         }
     }
 
-    pub fn and(&self, other: &Self) -> Result<Self, Contradiction> {
+    pub fn binary(op: IrBoolBinaryOp, left: &Self, right: &Self) -> Result<Self, bool> {
+        match op {
+            IrBoolBinaryOp::And => left.and(right),
+            IrBoolBinaryOp::Or => left.or(right),
+            IrBoolBinaryOp::Xor => left.xor(right),
+        }
+    }
+
+    pub fn and(&self, other: &Self) -> Result<Self, bool> {
         Ok(BoolImplications {
-            if_true: branch_and(&self.if_true, &other.if_true)?,
+            if_true: branch_and(&self.if_true, &other.if_true).map_err(|_: Contradiction| false)?,
             if_false: branch_or(&self.if_false, &other.if_false),
         })
     }
 
-    pub fn or(&self, other: &Self) -> Result<Self, Contradiction> {
+    pub fn or(&self, other: &Self) -> Result<Self, bool> {
         Ok(BoolImplications {
             if_true: branch_or(&self.if_true, &other.if_true),
-            if_false: branch_and(&self.if_false, &other.if_false)?,
+            if_false: branch_and(&self.if_false, &other.if_false).map_err(|_: Contradiction| true)?,
         })
     }
 
