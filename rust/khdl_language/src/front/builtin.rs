@@ -285,7 +285,7 @@ impl CompileItemContext<'_, '_> {
 
                 // add implications
                 for implication in cond.implications.get(true) {
-                    match flow.add_implication(expr_span, implication)? {
+                    match flow.add_implication(implication) {
                         Ok(()) => {}
                         Err(Contradiction) => {
                             return Err(diags.report_error_simple(

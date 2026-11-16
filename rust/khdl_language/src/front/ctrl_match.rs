@@ -784,7 +784,7 @@ impl CompileItemContext<'_, '_> {
 
             let branch_span = branch_pattern.span.join(branch_block.span);
             let mut branch_scope = scope_parent.new_child(branch_span);
-            let mut branch_flow = match flow_parent.new_child_branch(branch_span, target_domain, implications)? {
+            let mut branch_flow = match flow_parent.new_child_branch(target_domain, implications) {
                 Ok(branch_flow) => branch_flow,
                 Err(Contradiction) => continue,
             };

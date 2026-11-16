@@ -172,26 +172,11 @@ fn branch_push(branch: &mut ImplicationMap, implication: Implication) -> Result<
     let Implication { version, kind } = implication;
 
     match branch.entry(version) {
-        Entry::Occupied(mut entry) => match (entry.get(), kind) {
-            (&ImplicationKind::BoolEq(a), ImplicationKind::BoolEq(b)) => {
-                if a == b {
-                    Ok(())
-                } else {
-                    Err(Contradiction)
-                }
-            }
-            (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
-                let result = a.intersect(&b);
-                match ClosedNonEmptyMultiRange::try_from(result) {
-                    Ok(result) => {
-                        entry.insert(ImplicationKind::IntIn(result));
-                        Ok(())
-                    }
-                    Err(RangeEmpty) => Err(Contradiction),
-                }
-            }
-            _ => Err(Contradiction),
-        },
+        Entry::Occupied(mut entry) => {
+            let result = entry.get().and(&kind)?;
+            entry.insert(result);
+            Ok(())
+        }
         Entry::Vacant(entry) => {
             entry.insert(kind);
             Ok(())
@@ -215,15 +200,9 @@ fn branch_and(a: &ImplicationMap, b: &ImplicationMap) -> Result<ImplicationMap, 
 
 fn branch_or(a: &ImplicationMap, b: &ImplicationMap) -> ImplicationMap {
     a.iter()
-        .filter_map(|(&version, a)| {
-            b.get(&version).and_then(|b| {
-                let kind = match (a, b) {
-                    (&ImplicationKind::BoolEq(a), &ImplicationKind::BoolEq(b)) if a == b => ImplicationKind::BoolEq(a),
-                    (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => ImplicationKind::IntIn(a.union(b)),
-                    _ => return None,
-                };
-                Some((version, kind))
-            })
+        .filter_map(|(&version, a)| match a.or(b.get(&version)?) {
+            LatticeMerge::Defined(kind) => Some((version, kind)),
+            LatticeMerge::Different => None,
         })
         .collect()
 }
@@ -252,9 +231,29 @@ impl ImplicationKind {
         }
     }
 
-    pub fn lattice_merge(self, other: ImplicationKind) -> LatticeMerge<ImplicationKind> {
+    pub fn and(&self, other: &ImplicationKind) -> Result<ImplicationKind, Contradiction> {
         match (self, other) {
-            (ImplicationKind::BoolEq(a), ImplicationKind::BoolEq(b)) => {
+            (&ImplicationKind::BoolEq(a), &ImplicationKind::BoolEq(b)) => {
+                if a == b {
+                    Ok(ImplicationKind::BoolEq(a))
+                } else {
+                    Err(Contradiction)
+                }
+            }
+            (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
+                match ClosedNonEmptyMultiRange::try_from(a.intersect(b)) {
+                    Ok(result) => Ok(ImplicationKind::IntIn(result)),
+                    Err(RangeEmpty) => Err(Contradiction),
+                }
+            }
+            // values of different types can't share a version, so this can't happen in practice
+            _ => Err(Contradiction),
+        }
+    }
+
+    pub fn or(&self, other: &ImplicationKind) -> LatticeMerge<ImplicationKind> {
+        match (self, other) {
+            (&ImplicationKind::BoolEq(a), &ImplicationKind::BoolEq(b)) => {
                 if a == b {
                     LatticeMerge::Defined(ImplicationKind::BoolEq(a))
                 } else {
@@ -262,7 +261,7 @@ impl ImplicationKind {
                 }
             }
             (ImplicationKind::IntIn(a), ImplicationKind::IntIn(b)) => {
-                LatticeMerge::Defined(ImplicationKind::IntIn(a.union(&b)))
+                LatticeMerge::Defined(ImplicationKind::IntIn(a.union(b)))
             }
             _ => LatticeMerge::Different,
         }

@@ -1019,7 +1019,7 @@ impl CompileItemContext<'_, '_> {
         let cond_domain = Spanned::new(cond.span, cond.inner.value.domain);
 
         // lower then
-        let then_flow_end = match flow.new_child_branch(span, cond_domain, cond.inner.implications.get(true))? {
+        let then_flow_end = match flow.new_child_branch(cond_domain, cond.inner.implications.get(true)) {
             Ok(mut then_flow) => {
                 let then_end = f(self, &mut then_flow.as_flow(), true)?;
                 let then_flow = then_flow.finish();
@@ -1029,7 +1029,7 @@ impl CompileItemContext<'_, '_> {
         };
 
         // lower else
-        let else_flow_end = match flow.new_child_branch(span, cond_domain, cond.inner.implications.get(false))? {
+        let else_flow_end = match flow.new_child_branch(cond_domain, cond.inner.implications.get(false)) {
             Ok(mut else_flow) => {
                 let else_end = f(self, &mut else_flow.as_flow(), false)?;
                 let else_flow = else_flow.finish();

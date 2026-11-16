@@ -19,15 +19,13 @@ use crate::mid::ir::{
 use crate::mid::steps::{IrTargetStepScalar, IrTargetSteps};
 use crate::syntax::ast::{MaybeIdentifier, SyncDomain};
 use crate::syntax::pos::{HasSpan, Span, Spanned};
-use crate::try_inner;
 use crate::util::arena::RandomCheck;
 use crate::util::data::IndexMapExt;
 use crate::util::debug::DebugOnly;
 use crate::util::intern::{Id, Interner, MaybeId};
 use crate::util::iter::IterExt;
 use crate::util::lattice::{Lattice, LatticeMerge};
-use crate::util::range::RangeEmpty;
-use crate::util::range_multi::{ClosedNonEmptyMultiRange, MultiRangeOps};
+use crate::util::range_multi::ClosedNonEmptyMultiRange;
 use crate::util::{NON_ZERO_USIZE_ONE, ResultExt};
 use indexmap::{IndexMap, IndexSet};
 use itertools::{Itertools, zip_eq};
@@ -301,6 +299,19 @@ trait FlowPrivate: Sized {
     fn signal_get_content(&self, signal: Signal) -> SignalContent;
 
     fn get_implied(&self, version: ValueVersion) -> Option<&ImplicationKind>;
+
+    fn try_eval_by_contradiction(&self, implications: &BoolImplications) -> Option<bool> {
+        for value in [true, false] {
+            for Implication { version, kind } in implications.get(value) {
+                if let Some(implied) = self.get_implied(version)
+                    && implied.and(&kind).is_err()
+                {
+                    return Some(!value);
+                }
+            }
+        }
+        None
+    }
 }
 
 const VAR_EVAL_HW_REASON: &str = "accessing a hardware variable";
@@ -465,8 +476,14 @@ pub trait Flow: FlowPrivate {
                     Value::Compound(v.map_hardware_recursive(refs, None, |e, _| IrExpression::Variable(e.expr.var_ir)))
                 }
                 Value::Hardware(v) => {
-                    let implied = self.get_implied(v.expr.version);
-                    hardware_value_as_value(diags, var.span, v, large, implied)?
+                    // check for contradictions
+                    match self.try_eval_by_contradiction(&v.expr.implications) {
+                        Some(value) => Value::new_bool(value),
+                        None => {
+                            let implied = self.get_implied(v.expr.version);
+                            hardware_value_as_value(diags, var.span, v, large, implied)?
+                        }
+                    }
                 }
             },
             VariableContent::NotFullyAssigned(kind) => {
@@ -621,6 +638,12 @@ pub trait Flow: FlowPrivate {
                         ImplicationKind::IntIn(range) => Some(range),
                     },
                 };
+
+                // check for contradictions
+                if let Some(value) = self.try_eval_by_contradiction(&implications) {
+                    let value = Spanned::new(signal.span, Value::new_bool(value));
+                    return steps.apply_to_value(ctx, &Type::Any, value);
+                }
 
                 // check that we're in a hardware flow
                 let slf = match self.kind() {
@@ -967,53 +990,19 @@ impl Flow for FlowCompile<'_> {
         steps: &TargetSteps,
     ) -> DiagResult<ValueWithImplications> {
         // This is a compile-time flow, so normally signals can't be evaluated.
-        // They might have an implied compile-time value through, so check that first.
-
-        // walk up until we hit a hardware parent
-        let mut curr = &*self;
-        let parent_hw = loop {
-            curr = match &curr.parent {
-                FlowCompileKind::Root => break None,
-                FlowCompileKind::IsolatedCompile(parent) => parent,
-                FlowCompileKind::ScopedCompile(parent) => parent,
-                FlowCompileKind::ScopedHardware(parent) => break Some(parent),
+        // They might have a known compile-time value through, so check that first.
+        let value = match self.signal_get_content(signal.inner) {
+            SignalContent::Compile(value) => Some(ValueWithImplications::from(value)),
+            SignalContent::Hardware(SignalContentHardware { version, implications }) => {
+                let value = match self.get_implied(version) {
+                    Some(&ImplicationKind::BoolEq(value)) => Some(value),
+                    _ => self.try_eval_by_contradiction(&implications),
+                };
+                value.map(Value::new_bool)
             }
         };
-
-        // walk up through the chain of hardware parents
-        let mut curr = parent_hw;
-        loop {
-            curr = match curr {
-                None => break,
-                Some(curr) => {
-                    let (common, parent) = match &curr.kind {
-                        FlowHardwareKind::Root(curr) => (Some(&curr.common), None),
-                        FlowHardwareKind::Branch(curr) => (Some(&curr.common), Some(&curr.parent)),
-                        FlowHardwareKind::Scoped(curr) => (None, Some(&curr.parent)),
-                    };
-
-                    // check if this hardware flow has some information about the signal
-                    if let Some(common) = common {
-                        if let Some(signal_content) = common.signals.get(&signal.inner) {
-                            match signal_content {
-                                SignalContent::Compile(value) => {
-                                    // we've found a compile-time value, we can return that
-                                    let value = Spanned::new(signal.span, ValueWithImplications::from(value.clone()));
-                                    let result = steps.apply_to_value(ctx, &Type::Any, value)?;
-                                    return Ok(result);
-                                }
-                                SignalContent::Hardware(_) => {
-                                    // we've found proof that the signal is hardware, so we need to stop
-                                    // (this is important to allow children to override the parent)
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    parent
-                }
-            };
+        if let Some(value) = value {
+            return steps.apply_to_value(ctx, &Type::Any, Spanned::new(signal.span, value));
         }
 
         // otherwise
@@ -1150,10 +1139,9 @@ impl<'p> FlowHardware<'p> {
 
     pub fn new_child_branch(
         &mut self,
-        span: Span,
         cond_domain: Spanned<ValueDomain>,
         cond_implications: impl IntoIterator<Item = Implication>,
-    ) -> DiagResult<Result<FlowHardwareBranch<'_>, Contradiction>> {
+    ) -> Result<FlowHardwareBranch<'_>, Contradiction> {
         // build new flow
         let root = self.root;
         let slf = unsafe { lifetime_cast::hardware_mut(self) };
@@ -1168,64 +1156,23 @@ impl<'p> FlowHardware<'p> {
         // apply implications
         let mut result_hw = result.as_flow();
         for implication in cond_implications {
-            try_inner!(result_hw.add_implication(span, implication)?);
+            result_hw.add_implication(implication)?;
         }
 
-        Ok(Ok(result))
+        Ok(result)
     }
 
-    pub fn add_implication(&mut self, span: Span, implication: Implication) -> DiagResult<Result<(), Contradiction>> {
-        let diags = self.root.diags;
-
-        let Implication {
-            version,
-            kind: impl_kind,
-        } = implication;
+    pub fn add_implication(&mut self, implication: Implication) -> Result<(), Contradiction> {
+        let Implication { version, kind } = implication;
 
         // combine new implication with previous implication if any
-        let prev_implied = self.get_implied(version);
-        let new_implied = match impl_kind {
-            ImplicationKind::BoolEq(impl_value) => match prev_implied {
-                None => Some(ImplicationKind::BoolEq(impl_value)),
-                Some(prev_implied) => match prev_implied {
-                    &ImplicationKind::BoolEq(prev_value) => {
-                        if prev_value == impl_value {
-                            None
-                        } else {
-                            return Ok(Err(Contradiction));
-                        }
-                    }
-                    ImplicationKind::IntIn(_) => {
-                        return Err(diags.report_error_internal(span, "combining bool and int implication"));
-                    }
-                },
-            },
-            ImplicationKind::IntIn(impl_range) => {
-                let new_range = match prev_implied {
-                    None => impl_range,
-                    Some(prev_implied) => match prev_implied {
-                        ImplicationKind::BoolEq(_) => {
-                            return Err(diags.report_error_internal(span, "combining bool and int implication"));
-                        }
-                        ImplicationKind::IntIn(prev_range) => {
-                            match ClosedNonEmptyMultiRange::try_from(prev_range.intersect(&impl_range)) {
-                                Ok(new_range) => new_range,
-                                Err(RangeEmpty) => return Ok(Err(Contradiction)),
-                            }
-                        }
-                    },
-                };
-
-                Some(ImplicationKind::IntIn(new_range))
-            }
+        let new_implied = match self.get_implied(version) {
+            None => kind,
+            Some(prev_implied) => prev_implied.and(&kind)?,
         };
+        self.first_common_mut().implied.insert(version, new_implied);
 
-        // set new implication
-        if let Some(new_implied) = new_implied {
-            self.first_common_mut().implied.insert(version, new_implied);
-        }
-
-        Ok(Ok(()))
+        Ok(())
     }
 
     pub fn new_child_scoped(&mut self) -> FlowHardware<'_> {
@@ -2106,7 +2053,7 @@ fn merge_branch_variable_part(
 
         merged_version = merged_version.merge_eq(branch_version);
         merged_implications = merged_implications.merge(branch_implications, |a, b| LatticeMerge::Defined(a.join(&b)));
-        merged_implied = merged_implied.merge(branch_implied, ImplicationKind::lattice_merge);
+        merged_implied = merged_implied.merge(branch_implied, |a, b| a.or(&b));
 
         if !value_parent {
             let value = variable_value_as_value(refs, &value.inner);
@@ -2365,7 +2312,7 @@ fn merge_branch_signal(
 
                 merged_compile = merged_compile.merge_eq(Lattice::Defined(branch_value));
                 merged_version = Lattice::Different;
-                merged_implied = merged_implied.merge(branch_implied, ImplicationKind::lattice_merge);
+                merged_implied = merged_implied.merge(branch_implied, |a, b| a.or(&b));
             }
             SignalContent::Hardware(branch_content) => {
                 let &SignalContentHardware {
@@ -2393,7 +2340,7 @@ fn merge_branch_signal(
 
                 merged_compile = merged_compile.merge_eq(branch_compile);
                 merged_version = merged_version.merge_eq(Lattice::Defined(version));
-                merged_implied = merged_implied.merge(branch_implied, ImplicationKind::lattice_merge);
+                merged_implied = merged_implied.merge(branch_implied, |a, b| a.or(&b));
             }
         }
     }

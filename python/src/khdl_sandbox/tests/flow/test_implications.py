@@ -636,6 +636,78 @@ def test_implied_contradiction_int():
     compile_custom(src).resolve("top.top")
 
 
+def test_implied_signal_in_const():
+    # bool inside condition should eval to constant
+    src = """
+    module top ports(p: in async bool) {
+        comb {
+            if (p) { const { assert(p); } } else { const { assert(!p); } }
+        }
+    }
+    """
+    compile_custom(src).resolve("top.top")
+
+
+def test_implied_fold_stored_int():
+    # contradicting condition inside condition should evaluate to false
+    src = """
+    module top ports(p: in async uint(0..8)) {
+        comb {
+            val c = p < 4;
+            if (p >= 4) { const { assert(!c); } } else { const { assert(c); } }
+        }
+    }
+    """
+    compile_custom(src).resolve("top.top")
+
+
+def test_implied_fold_stored_int_signal():
+    src = """
+    module top ports(p: in async uint(0..8)) {
+        wire c: bool;
+        comb {
+            c = p < 4;
+            if (p >= 4) { const { assert(!c); } } else { const { assert(c); } }
+        }
+    }
+    """
+    compile_custom(src).resolve("top.top")
+
+
+def test_implied_fold_stored_bool():
+    src = """
+    module top ports(p: in async bool, q: in async bool) {
+        comb {
+            val c = p && q;
+            if (!p) { const { assert(!c); } }
+        }
+    }
+    """
+    compile_custom(src).resolve("top.top")
+
+
+def test_short_circuit_implications_unreachable():
+    # the left side folds to a constant, so the right side is not evaluated at all
+    src = """
+    module top ports(p: in async uint(0..8), arr: in async [4]bool, q: out async bool) {
+        comb {
+            val c = p < 4;
+            q = false;
+            if (p >= 4) {
+                q = c && arr[p];
+            }
+        }
+    }
+    """
+    compile_custom(src).resolve("top.top")
+
+
+def test_short_circuit_implications_right_const():
+    # the right side is a compile-time constant in the branch where it is evaluated
+    check_unary_cond("0..8", "p < 4 && p < 6", "0..4", "4..8")
+    check_unary_cond("0..8", "p < 4 || p < 2", "0..4", "4..8")
+
+
 def test_function_return_implications():
     src = """
     fn small(x: uint(0..8)) -> bool {
