@@ -53,6 +53,7 @@ output_data = []
 # reset
 ports.rst = True
 ports.clk = False
+sim.init()
 sim.step(1)
 ports.rst = False
 ports.clk = True

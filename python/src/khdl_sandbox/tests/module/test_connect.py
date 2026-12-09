@@ -23,6 +23,7 @@ def test_connect_port_port(tmp_dir: Path):
     }
     """
     inst = compile_custom(src).resolve_module("top.top").as_verilated(tmp_dir).instance()
+    inst.init()
     for v in range(4):
         inst.ports.x.value = v
         inst.ports.y.ready = v % 2 == 1
@@ -40,6 +41,7 @@ def test_connect_through_wire(tmp_dir: Path):
     }
     """
     inst = compile_custom(src).resolve_module("top.top").as_verilated(tmp_dir).instance()
+    inst.init()
     for v in range(4):
         inst.ports.x.value = v
         inst.ports.y.ready = v % 2 == 0
@@ -62,6 +64,7 @@ def test_connect_wire_with_instance(tmp_dir: Path):
     }
     """
     inst = compile_custom(src).resolve_module("top.top").as_verilated(tmp_dir).instance()
+    inst.init()
     for v in range(4):
         inst.ports.x.value = v
         inst.step(1)
@@ -91,6 +94,7 @@ def test_connect_array(tmp_dir: Path):
             inst.ports.x[i][j].value = 3 * i + j
     for i in range(6):
         inst.ports.z[i].value = i + 1
+    inst.init()
     inst.step(1)
     for i in range(2):
         for j in range(3):
@@ -120,6 +124,7 @@ def test_connect_fanout(tmp_dir: Path):
     }
     """
     inst = compile_custom(src).resolve_module("top.top").as_verilated(tmp_dir).instance()
+    inst.init()
     for v in range(4):
         inst.ports.x.value = v
         inst.step(1)

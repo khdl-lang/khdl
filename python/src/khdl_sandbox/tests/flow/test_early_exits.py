@@ -190,6 +190,7 @@ def test_return_in_wire_expression(tmp_dir: Path):
     """
     inst = compile_custom(src).resolve_module("top.top").as_verilated(tmp_dir).instance()
 
+    inst.init()
     for c in [True, False]:
         inst.ports.c = c
         inst.step(1)

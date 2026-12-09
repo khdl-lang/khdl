@@ -16,6 +16,7 @@ def test_ref_port_read(tmp_dir: Path):
     """
     top: khdl.Module = compile_custom(src).resolve("top.top")
     inst = top.as_verilated(tmp_dir).instance()
+    inst.init()
     for v in [0, 4]:
         inst.ports.x = v
         inst.step(1)
@@ -33,6 +34,7 @@ def test_ref_port_write(tmp_dir: Path):
     """
     top: khdl.Module = compile_custom(src).resolve("top.top")
     inst = top.as_verilated(tmp_dir).instance()
+    inst.init()
     for v in [0, 4]:
         inst.ports.x = v
         inst.step(1)
@@ -180,6 +182,7 @@ def test_ref_interface_array(tmp_dir: Path):
     for i in range(3):
         for j in range(2):
             inst.ports.x[i][j].value = 2 * i + j
+    inst.init()
     inst.step(1)
     for j in range(2):
         assert inst.ports.y[j].value == 4 + j

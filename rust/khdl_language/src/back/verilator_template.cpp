@@ -118,6 +118,17 @@ class Wrapper {
 #endif
     }
 
+    // Evaluate the model at the current time and record the result in the trace, if any.
+    void eval_and_dump() {
+        top->eval();
+
+#if VM_TRACE
+        if (trace) {
+            trace->dump(context->time());
+        }
+#endif
+    }
+
     ~Wrapper() {
 #if VM_TRACE
         delete trace;
@@ -143,6 +154,15 @@ extern "C" {
         return new Wrapper(trace_path);
     }
 
+    // Evaluate the initial state at time zero. This must be called exactly once, before the first step.
+    // Verilator records the values of edge-sensitive signals during the first evaluation,
+    // so this evaluation establishes the reference for edge detection: it never triggers an edge itself.
+    // Without it, the first step would silently absorb an edge, for example a rising clock.
+    // A finish requested during this evaluation is reported by the next step.
+    void init(Wrapper *wrapper) {
+        wrapper->eval_and_dump();
+    }
+
     void destroy_instance(Wrapper *wrapper) {
         // TODO final code somewhere?
         // wrapper->top.final();
@@ -157,13 +177,7 @@ extern "C" {
         }
 
         wrapper->context->timeInc(increment_time);
-        wrapper->top->eval();
-
-#if VM_TRACE
-        if (wrapper->trace) {
-            wrapper->trace->dump(wrapper->context->time());
-        }
-#endif
+        wrapper->eval_and_dump();
 
         return SUCCESS;
     }

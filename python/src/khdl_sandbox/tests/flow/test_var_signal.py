@@ -76,6 +76,7 @@ def test_signal_readback(tmp_dir: Path):
     ports = inst.ports
 
     ports.clk = False
+    inst.init()
     inst.step(1)
 
     for x in [0, 1, 100, 255]:
@@ -160,6 +161,7 @@ def check_write_after_read(tmp_dir: Path, src: str):
     foo_inst = foo.as_verilated(tmp_dir).instance()
 
     foo_inst.ports.x = 4
+    foo_inst.init()
     foo_inst.step(1)
     assert foo_inst.ports.y == 5
 

@@ -84,6 +84,7 @@ def test_print_hardware_array_length_using_all_bits(tmp_dir: Path):
 
     inst.ports.x = [False, True, False, True]
     inst.ports.clk = False
+    inst.init()
     inst.step(1)
     inst.ports.clk = True
     inst.step(1)

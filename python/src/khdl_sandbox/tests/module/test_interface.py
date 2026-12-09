@@ -24,6 +24,7 @@ def test_interface_access(tmp_dir: Path):
     top_verilated: khdl.ModuleVerilated = top.as_verilated(tmp_dir)
     top_inst: khdl.VerilatedInstance = top_verilated.instance()
 
+    top_inst.init()
     for v in [False, True, False, True]:
         top_inst.ports.a.x = v
         top_inst.step(1)
@@ -49,6 +50,7 @@ def test_interface_chain(tmp_dir: Path):
     m: khdl.Module = compile_custom(src).resolve("top.top")
     inst = m.as_verilated(tmp_dir).instance()
 
+    inst.init()
     for v in [0, 1, 2, 3]:
         inst.ports.x.d = v
         inst.step(1)
@@ -76,6 +78,7 @@ def test_interface_array_1d_index(tmp_dir: Path):
 
     for i in range(4):
         inst.ports.x[i].value = i + 1
+    inst.init()
     inst.step(1)
     assert inst.ports.y == 10
 
@@ -102,6 +105,7 @@ def test_interface_array_2d_index(tmp_dir: Path):
     for i in range(2):
         for j in range(3):
             inst.ports.x[i][j].value = 3 * i + j
+    inst.init()
     inst.step(1)
     for i in range(2):
         for j in range(3):
@@ -130,6 +134,7 @@ def test_interface_array_instance_for_loop(tmp_dir: Path):
 
     for i in range(4):
         inst.ports.x[i].value = i + 5
+    inst.init()
     inst.step(1)
     for i in range(4):
         assert inst.ports.y[3 - i].value == i + 5
@@ -161,6 +166,7 @@ def test_interface_array_instance_whole(tmp_dir: Path):
         for j in range(2):
             for k in range(2):
                 inst.ports.x[i][j][k].value = i + 2 * j + k
+    inst.init()
     inst.step(1)
     for j in range(2):
         assert inst.ports.y[j].value == 1 + 2 * j + 1
@@ -254,6 +260,7 @@ def test_interface_array_generic_length(tmp_dir: Path):
 
     for i in range(3):
         inst.ports.x[i].value = i + 7
+    inst.init()
     inst.step(1)
     for i in range(3):
         assert inst.ports.y[i].value == i + 7
@@ -342,6 +349,7 @@ def test_interface_array_slice(tmp_dir: Path):
 
     for i in range(6):
         inst.ports.x[i].value = i + 1
+    inst.init()
     inst.step(1)
     expected = [2, 3, 4, 5, 6, 1]
     for i in range(6):
@@ -395,6 +403,7 @@ def test_interface_wire_array(tmp_dir: Path):
     for i in range(2):
         for j in range(2):
             inst.ports.x[i][j].value = 2 * i + j + 1
+    inst.init()
     inst.step(1)
     for i in range(2):
         for j in range(2):

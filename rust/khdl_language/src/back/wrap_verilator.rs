@@ -29,6 +29,8 @@ pub enum VerilatorError {
     SetOutputPort(String),
     PathContainsZeroByte,
     TraceNotSupported,
+    NotInitialized(&'static str),
+    AlreadyInitialized,
 }
 
 impl Display for VerilatorError {
@@ -43,6 +45,13 @@ impl Display for VerilatorError {
             VerilatorError::SetOutputPort(port) => write!(f, "Cannot set output port `{port}`"),
             VerilatorError::PathContainsZeroByte => write!(f, "Path cannot contain a zero byte"),
             VerilatorError::TraceNotSupported => write!(f, "Cannot trace a simulator that was built without tracing"),
+            VerilatorError::NotInitialized(action) => {
+                write!(
+                    f,
+                    "Cannot {action} before the instance has been initialized, call `init` first"
+                )
+            }
+            VerilatorError::AlreadyInitialized => write!(f, "The instance has already been initialized"),
         }
     }
 }
@@ -59,6 +68,7 @@ struct VerilatedApi {
     trace_supported: unsafe extern "C" fn() -> bool,
     create_instance: unsafe extern "C" fn(trace_path: *const c_char) -> *mut c_void,
     destroy_instance: unsafe extern "C" fn(instance: *mut c_void),
+    init: unsafe extern "C" fn(instance: *mut c_void),
     save_trace: unsafe extern "C" fn(instance: *mut c_void),
     step: unsafe extern "C" fn(instance: *mut c_void, increment_time: u64) -> u8,
     get_port: unsafe extern "C" fn(instance: *mut c_void, port_index: usize, data_len: usize, data: *mut u8) -> u8,
@@ -79,6 +89,7 @@ pub struct VerilatedLib {
 pub struct VerilatedInstance {
     lib: VerilatedLib,
     instance: *mut c_void,
+    initialized: bool,
 }
 
 // TODO think about and document safety
@@ -144,6 +155,7 @@ impl VerilatedLib {
         Ok(VerilatedInstance {
             lib: self.clone(),
             instance,
+            initialized: false,
         })
     }
 
@@ -162,7 +174,11 @@ impl VerilatedLib {
 
 impl Drop for VerilatedInstance {
     fn drop(&mut self) {
-        let VerilatedInstance { lib, instance } = self;
+        let VerilatedInstance {
+            lib,
+            instance,
+            initialized: _,
+        } = self;
         unsafe {
             lib.lib.destroy_instance(*instance);
         }
@@ -178,8 +194,26 @@ pub enum SimulationFinished {
 
 // TODO make this a general trait that can be implemented for different simulation backends
 impl VerilatedInstance {
+    /// Evaluate the initial state at time zero, using the input values that have been set so far.
+    ///
+    /// This must be called exactly once, before the first [Self::step] and before reading any port.
+    /// It establishes the reference values for edge detection, so it never triggers an edge itself:
+    /// a clock that is high here only rises after it has first been set low.
+    /// Without this explicit evaluation, the first step would silently absorb an edge.
+    pub fn init(&mut self) -> Result<(), VerilatorError> {
+        if self.initialized {
+            return Err(VerilatorError::AlreadyInitialized);
+        }
+        unsafe { self.lib.lib.init(self.instance) }
+        self.initialized = true;
+        Ok(())
+    }
+
     pub fn step(&mut self, increment_time: u64) -> Result<SimulationFinished, VerilatorError> {
         // TODO error if any port has never been set?
+        if !self.initialized {
+            return Err(VerilatorError::NotInitialized("step"));
+        }
         const RESULT_FINISH: u8 = 16;
         unsafe {
             let step_result = self.lib.lib.step(self.instance, increment_time);
@@ -209,6 +243,10 @@ impl VerilatedInstance {
     }
 
     pub fn get_port(&self, port: IrPort) -> Result<CompileValue, VerilatorError> {
+        // outputs have not been evaluated yet before initialization
+        if !self.initialized {
+            return Err(VerilatorError::NotInitialized("read a port"));
+        }
         let port_info = &self.lib.ports()[port];
 
         let size_bits = usize::try_from(port_info.ty.size_bits()).map_err(VerilatorError::PortTooLarge)?;
