@@ -118,8 +118,9 @@ class Wrapper {
 #endif
     }
 
-    // Evaluate the model at the current time and record the result in the trace, if any.
-    void eval_and_dump() {
+    // Evaluate the model, and dump the state to the trace if required.
+    // This should always be used instead of the raw eval call, to ensure the trace does not miss anything.
+    void eval() {
         top->eval();
 
 #if VM_TRACE
@@ -154,15 +155,6 @@ extern "C" {
         return new Wrapper(trace_path);
     }
 
-    // Evaluate the initial state at time zero. This must be called exactly once, before the first step.
-    // Verilator records the values of edge-sensitive signals during the first evaluation,
-    // so this evaluation establishes the reference for edge detection: it never triggers an edge itself.
-    // Without it, the first step would silently absorb an edge, for example a rising clock.
-    // A finish requested during this evaluation is reported by the next step.
-    void init(Wrapper *wrapper) {
-        wrapper->eval_and_dump();
-    }
-
     void destroy_instance(Wrapper *wrapper) {
         // TODO final code somewhere?
         // wrapper->top.final();
@@ -171,13 +163,17 @@ extern "C" {
         delete wrapper;
     }
 
+    void init(Wrapper *wrapper) {
+        wrapper->eval();
+    }
+
     Result step(Wrapper *wrapper, uint64_t increment_time) {
         if (wrapper->context->gotFinish()) {
             return FINISH;
         }
 
         wrapper->context->timeInc(increment_time);
-        wrapper->eval_and_dump();
+        wrapper->eval();
 
         return SUCCESS;
     }
@@ -202,7 +198,6 @@ extern "C" {
     }
 
     Result set_port(Wrapper *wrapper, uint32_t port_index, size_t data_len, uint8_t const *data) {
-        // TODO check somewhere that sync signals only change on the right edges?
         // clang-format off
         switch (port_index) {
             /*[TEMPLATE_PORTS_SET]*/

@@ -150,14 +150,7 @@ class VerilatedInstance:
     @property
     def info_ports_flat(self) -> 'VerilatedInfoPortsFlat': ...
 
-    def init(self) -> None:
-        """
-        Evaluate the initial state at time zero, using the input values that have been set so far.
-
-        Call this exactly once, before the first `step` and before reading any port.
-        It never triggers an edge: a clock that is high here only rises after it has first been set low.
-        """
-        ...
+    def init(self) -> None: ...
 
     def step(self, increment_time: int) -> None: ...
 

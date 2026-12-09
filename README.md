@@ -247,9 +247,7 @@ module = compiled.resolve_module("blink.Blink")
 print(module.as_verilog().source)
 ```
 
-`module.as_verilated(build_dir).instance()` builds a simulator, this requires Verilator and a C++ compiler. Set the
-initial input values, then call `init()` exactly once before the first `step()` or port read: it evaluates the initial
-state without triggering any edges, so a clock that starts low rises on its first `True` step. The tests in
+`module.as_verilated(build_dir).instance()` builds a simulator, this requires Verilator and a C++ compiler. The tests in
 `python/src/khdl_sandbox/tests` show more uses of the API.
 
 ### VS Code extension

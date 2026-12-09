@@ -29,8 +29,8 @@ pub enum VerilatorError {
     SetOutputPort(String),
     PathContainsZeroByte,
     TraceNotSupported,
-    NotInitialized(&'static str),
     AlreadyInitialized,
+    NotInitialized(&'static str),
 }
 
 impl Display for VerilatorError {
@@ -196,24 +196,30 @@ pub enum SimulationFinished {
 impl VerilatedInstance {
     /// Evaluate the initial state at time zero, using the input values that have been set so far.
     ///
-    /// This must be called exactly once, before the first [Self::step] and before reading any port.
-    /// It establishes the reference values for edge detection, so it never triggers an edge itself:
-    /// a clock that is high here only rises after it has first been set low.
-    /// Without this explicit evaluation, the first step would silently absorb an edge.
+    /// Must be called exactly once, before the first [Self::step].
+    /// It establishes the reference values for edge detection,
+    /// so it is especially important that any clocks are set to their initial values before this is called.
     pub fn init(&mut self) -> Result<(), VerilatorError> {
         if self.initialized {
             return Err(VerilatorError::AlreadyInitialized);
         }
+
         unsafe { self.lib.lib.init(self.instance) }
         self.initialized = true;
         Ok(())
     }
 
-    pub fn step(&mut self, increment_time: u64) -> Result<SimulationFinished, VerilatorError> {
-        // TODO error if any port has never been set?
-        if !self.initialized {
-            return Err(VerilatorError::NotInitialized("step"));
+    fn check_init(&self, reason: &'static str) -> Result<(), VerilatorError> {
+        if self.initialized {
+            Ok(())
+        } else {
+            Err(VerilatorError::NotInitialized(reason))
         }
+    }
+
+    pub fn step(&mut self, increment_time: u64) -> Result<SimulationFinished, VerilatorError> {
+        self.check_init("step")?;
+
         const RESULT_FINISH: u8 = 16;
         unsafe {
             let step_result = self.lib.lib.step(self.instance, increment_time);
@@ -243,10 +249,7 @@ impl VerilatedInstance {
     }
 
     pub fn get_port(&self, port: IrPort) -> Result<CompileValue, VerilatorError> {
-        // outputs have not been evaluated yet before initialization
-        if !self.initialized {
-            return Err(VerilatorError::NotInitialized("read a port"));
-        }
+        self.check_init("read a port")?;
         let port_info = &self.lib.ports()[port];
 
         let size_bits = usize::try_from(port_info.ty.size_bits()).map_err(VerilatorError::PortTooLarge)?;
