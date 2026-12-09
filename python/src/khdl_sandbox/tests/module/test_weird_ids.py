@@ -52,6 +52,7 @@ def test_module_collide_port_wire(tmp_dir: Path):
     print(top.as_verilog().source)
     inst = top.as_verilated(tmp_dir).instance()
 
+    inst.init()
     for v in [False, True]:
         inst.ports.my_name = v
         inst.step(1)

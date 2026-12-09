@@ -197,6 +197,7 @@ def test_match_exhaustive_comb_driver(tmp_dir: Path):
     }
     """
     inst = compile_custom(src).resolve("top.top").as_verilated(tmp_dir).instance()
+    inst.init()
     for x in range(2):
         inst.ports.x = x
         inst.step(1)

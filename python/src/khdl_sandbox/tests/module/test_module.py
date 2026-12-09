@@ -32,6 +32,7 @@ def test_module_instance_simple(tmp_dir: Path):
     parent_verilated: khdl.ModuleVerilated = parent.as_verilated(tmp_dir)
     parent_inst: khdl.VerilatedInstance = parent_verilated.instance()
 
+    parent_inst.init()
     for v in [False, True, False, True]:
         parent_inst.ports.x = v
         parent_inst.step(1)
@@ -50,6 +51,7 @@ def test_module_instance_generic(tmp_dir: Path):
     parent_verilated: khdl.ModuleVerilated = parent.as_verilated(tmp_dir)
     parent_inst: khdl.VerilatedInstance = parent_verilated.instance()
 
+    parent_inst.init()
     for v in range(2 ** 4):
         parent_inst.ports.x = v
         parent_inst.step(1)
@@ -72,6 +74,7 @@ def test_wire_driven_by_child(tmp_dir: Path):
     parent_verilated: khdl.ModuleVerilated = parent.as_verilated(tmp_dir)
     parent_inst: khdl.VerilatedInstance = parent_verilated.instance()
 
+    parent_inst.init()
     parent_inst.step(1)
     assert parent_inst.ports.y is True
 
@@ -91,6 +94,7 @@ def test_instantiate_external_module(tmp_dir: Path):
     top_verilated: khdl.ModuleVerilated = top.as_verilated(tmp_dir, extra_verilog_files=extra_verilog_files)
     top_inst: khdl.VerilatedInstance = top_verilated.instance()
 
+    top_inst.init()
     for v in [0, 1, 2, 15]:
         top_inst.ports.x = v
         top_inst.step(1)
@@ -134,6 +138,7 @@ def test_instantiate_zero_width_ports(tmp_dir: Path):
     top_inst: khdl.VerilatedInstance = top_verilated.instance()
 
     top_inst.ports.x = 0
+    top_inst.init()
     top_inst.step(1)
     assert top_inst.ports.y0 == 0
     assert top_inst.ports.y1 == 0
@@ -154,6 +159,7 @@ def test_instantiate_external_module_no_ports(tmp_dir: Path):
     top_verilated: khdl.ModuleVerilated = top.as_verilated(tmp_dir, extra_verilog_files=extra_verilog_files)
     top_inst: khdl.VerilatedInstance = top_verilated.instance()
 
+    top_inst.init()
     top_inst.step(1)
 
 
@@ -329,6 +335,7 @@ def test_module_instance_expand_port_simple(tmp_dir: Path):
     print(top.as_verilog().source)
     inst = top.as_verilated(tmp_dir).instance()
 
+    inst.init()
     for v in range(2 ** 2):
         inst.ports.x = v
         inst.step(1)
@@ -350,6 +357,7 @@ def test_module_instance_expand_port_tuple(tmp_dir: Path):
     print(top.as_verilog().source)
     inst = top.as_verilated(tmp_dir).instance()
 
+    inst.init()
     for v_i in range(2 ** 2):
         for v_b in [False, True]:
             v = (v_i, v_b)
@@ -424,6 +432,7 @@ def test_module_instance_output_step(tmp_dir: Path):
     top = compile_custom(src).resolve_module("top.top")
     inst = top.as_verilated(tmp_dir).instance()
 
+    inst.init()
     for a in [False, True]:
         for b in [False, True]:
             pair = [a, b]
@@ -445,6 +454,7 @@ def test_module_instance_output_deref(tmp_dir: Path):
     top = compile_custom(src).resolve_module("top.top")
     inst = top.as_verilated(tmp_dir).instance()
 
+    inst.init()
     for v in [False, True]:
         inst.ports.x = v
         inst.step(1)

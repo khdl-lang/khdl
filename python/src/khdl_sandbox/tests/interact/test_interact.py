@@ -222,6 +222,7 @@ def test_port_interaction_errors(tmp_dir: Path):
 
     # the correct way to set and read a port works
     inst.ports.x = True
+    inst.init()
     inst.step(1)
     assert inst.ports.y is True
     assert inst.ports["y"] is True
@@ -286,6 +287,7 @@ def test_port_interaction_structured(tmp_dir: Path):
     ports.s = 3
     ports.x[1].a = 5
     ports.x[1]["b"] = True
+    inst.init()
     inst.step(1)
     assert ports.t == 3
     assert [e.a for e in ports.y[0]] == [0, 5, 0]

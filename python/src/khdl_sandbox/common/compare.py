@@ -94,6 +94,7 @@ def compare_body(
 
     build_dir.mkdir(parents=True, exist_ok=True)
     eval_mod_inst = eval_mod.as_verilated(build_dir).instance()
+    eval_mod_inst.init()
 
     return CompiledCompare(
         input_count=len(ty_inputs),

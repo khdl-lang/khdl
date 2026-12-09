@@ -118,6 +118,18 @@ class Wrapper {
 #endif
     }
 
+    // Evaluate the model, and dump the state to the trace if required.
+    // This should always be used instead of the raw eval call, to ensure the trace does not miss anything.
+    void eval() {
+        top->eval();
+
+#if VM_TRACE
+        if (trace) {
+            trace->dump(context->time());
+        }
+#endif
+    }
+
     ~Wrapper() {
 #if VM_TRACE
         delete trace;
@@ -151,19 +163,17 @@ extern "C" {
         delete wrapper;
     }
 
+    void init(Wrapper *wrapper) {
+        wrapper->eval();
+    }
+
     Result step(Wrapper *wrapper, uint64_t increment_time) {
         if (wrapper->context->gotFinish()) {
             return FINISH;
         }
 
         wrapper->context->timeInc(increment_time);
-        wrapper->top->eval();
-
-#if VM_TRACE
-        if (wrapper->trace) {
-            wrapper->trace->dump(wrapper->context->time());
-        }
-#endif
+        wrapper->eval();
 
         return SUCCESS;
     }
@@ -188,7 +198,6 @@ extern "C" {
     }
 
     Result set_port(Wrapper *wrapper, uint32_t port_index, size_t data_len, uint8_t const *data) {
-        // TODO check somewhere that sync signals only change on the right edges?
         // clang-format off
         switch (port_index) {
             /*[TEMPLATE_PORTS_SET]*/

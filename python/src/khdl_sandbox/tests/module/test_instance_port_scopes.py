@@ -37,6 +37,7 @@ def test_instance_port_loop_scope(tmp_dir: Path):
     inst = module.as_verilated(tmp_dir).instance()
     for i in range(3):
         inst.ports[f'a_{i}'] = i + 17
+    inst.init()
     inst.step(1)
     assert [inst.ports[f'b_{i}'] for i in range(3)] == [19, 18, 17]
 
@@ -76,6 +77,7 @@ def test_instance_interface_connection_loop_scope(tmp_dir: Path):
     inst = module.as_verilated(tmp_dir).instance()
     for i in range(3):
         inst.ports[f'a_{i}'].value = i + 17
+    inst.init()
     inst.step(1)
     assert [inst.ports[f'b_{i}'].value for i in range(3)] == [19, 18, 17]
 

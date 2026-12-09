@@ -200,6 +200,7 @@ def test_member_self_hardware(tmp_dir: Path):
     top = compile_custom(src).resolve("top.top")
     inst = top.as_verilated(tmp_dir).instance()
 
+    inst.init()
     for v in [0, 1, 2, 3]:
         inst.ports.x = v
         inst.step(1)

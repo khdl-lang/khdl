@@ -37,6 +37,7 @@ def test_dynamic_id_pub_wire(tmp_dir: Path):
     inst = top.as_verilated(tmp_dir).instance()
 
     inst.ports.x = 4
+    inst.init()
     inst.step(1)
     assert inst.ports.y == 4
 
@@ -65,6 +66,7 @@ def test_dynamic_id_ports(tmp_dir: Path):
 
     for i in range(8):
         inst.ports[f"x_{i}"] = i
+    inst.init()
     inst.step(1)
     for i in range(8):
         assert inst.ports[f"y_{i}"] == i

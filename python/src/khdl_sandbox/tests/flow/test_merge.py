@@ -337,6 +337,7 @@ def test_merge_signal_compile(tmp_dir: Path):
     }
     """
     inst = compile_custom(src).resolve_module("top.top").as_verilated(tmp_dir).instance()
+    inst.init()
     for c in [False, True]:
         inst.ports.c = c
         inst.step(1)

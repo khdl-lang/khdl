@@ -118,6 +118,7 @@ def test_reg_decl_in_function(tmp_dir: Path):
     ports = inst.ports
 
     ports.rst = False
+    inst.init()
     inst.step(1)
     ports.rst = True
     inst.step(1)

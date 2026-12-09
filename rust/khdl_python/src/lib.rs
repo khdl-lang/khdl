@@ -1333,6 +1333,10 @@ impl VerilatedInstance {
         VerilatedInfoPortsFlat { instance: slf }
     }
 
+    fn init(&mut self) -> PyResult<()> {
+        self.instance.init().map_err(map_verilator_error)
+    }
+
     fn step(&mut self, increment_time: u64) -> PyResult<()> {
         let instance = &mut self.instance;
         let finished = instance.step(increment_time).map_err(map_verilator_error)?;

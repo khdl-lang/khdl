@@ -72,9 +72,11 @@ def test_website_example_add_five(tmp_dir: Path, p_valid: float, p_ready: float)
         ports.clk = False
         inst.step(1)
 
+    ports.clk = False
     ports.rst = True
     ports.input_valid = False
     ports.output_ready = False
+    inst.init()
     clock()
     ports.rst = False
 
