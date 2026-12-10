@@ -1945,7 +1945,7 @@ fn merge_branch_variable_part(
                     branch_flows,
                     contents,
                     info.fields.len(),
-                    |index| MergeStep::StructField(info.fields[index].0.inner),
+                    |index| MergeStep::StructField(info.fields[index].id.inner),
                     |base, index| match base {
                         MixedCompoundValue::Struct(value) => Ok(value.fields[index].clone()),
                         _ => Err(refs.diags.report_error_internal(span_merge, "expected struct")),
@@ -1953,7 +1953,7 @@ fn merge_branch_variable_part(
                     |base, index| match base.ty {
                         HardwareType::Struct(_) => {
                             // the struct is hardware, so all of its fields must be too
-                            let field_ty = &info.fields[index].1.inner;
+                            let field_ty = &info.fields[index].ty.inner;
                             let field_ty = field_ty.as_hardware_type(elab).map_err(|_| {
                                 refs.diags.report_error_internal(span_merge, "expected hardware struct")
                             })?;

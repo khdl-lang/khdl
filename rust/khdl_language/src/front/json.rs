@@ -58,7 +58,7 @@ impl Schema {
                 let fields = info
                     .fields
                     .values()
-                    .map(|(_, ty)| Schema::from_ty(ctx, ty.span, &ty.inner))
+                    .map(|field| Schema::from_ty(ctx, field.ty.span, &field.ty.inner))
                     .try_collect_all_vec()?;
                 SchemaKind::Struct(elab_struct, fields)
             }
@@ -237,7 +237,8 @@ impl Schema {
 
                 let mut entries = object_entries(diags, object, offset, doc)?;
                 let mut result = Vec::with_capacity(fields.len());
-                for ((_, (field_id, _)), field_schema) in zip_eq(&info.fields, fields) {
+                for ((_, field), field_schema) in zip_eq(&info.fields, fields) {
+                    let field_id = &field.id;
                     let field_id_str = field_id.inner.str(interner);
                     let (field_value, child, _) = entries.shift_remove(field_id_str).ok_or_else(|| {
                         // TODO fallback to default field value once those exist?
