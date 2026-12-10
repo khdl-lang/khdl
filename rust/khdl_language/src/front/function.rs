@@ -16,12 +16,13 @@ use crate::front::scope::{FrozenScope, NamedValue, Scope, ScopeKey, ScopedEntry}
 use crate::front::types::{HardwareType, Type};
 use crate::front::value::{
     BoundMethod, CompileCompoundValue, CompileValue, EnumValue, HardwareValue, MaybeCompile, MethodInfo,
-    MixedCompoundValue, NotCompile, SimpleCompileValue, StructValue, Value, ValueCommon,
+    MixedCompoundValue, NotCompile, ReferenceWrapper, SimpleCompileValue, StructValue, Value, ValueCommon,
 };
 use crate::mid::bits::{FromBitsInvalidValue, FromBitsWrongLength, ToBitsWrongType};
 use crate::mid::ir::{IrExpressionLarge, IrLargeArena};
 use crate::syntax::ast::{
-    Arg, Block, BlockStatement, Expression, ExtraList, FunctionDeclaration, MaybeIdentifier, Parameter, Parameters,
+    Arg, Block, BlockStatement, Expression, ExtraList, FunctionDeclaration, MaybeIdentifier, Parameter,
+    ParameterSelfKind, Parameters,
 };
 use crate::syntax::pos::{HasSpan, Span, Spanned};
 use crate::util::ResultDoubleExt;
@@ -31,6 +32,12 @@ use crate::util::range_multi::{MultiRange, MultiRangeOps};
 use itertools::{Either, Itertools};
 use std::hash::Hash;
 use std::sync::Arc;
+
+/// How the selected method binds self inside its body.
+enum MethodSelf {
+    Value(Value),
+    Reference(ReferenceWrapper, Type),
+}
 
 #[derive(Debug, Clone)]
 pub enum FunctionValue {
@@ -480,7 +487,7 @@ impl CompileItemContext<'_, '_> {
     ) -> DiagResult<ValueWithImplications> {
         // TODO propagate self type too
         let BoundMethod {
-            self_type: _,
+            self_type,
             self_value,
             method,
         } = method;
@@ -502,7 +509,19 @@ impl CompileItemContext<'_, '_> {
             items: param_items,
         } = params;
 
-        let self_value = Spanned::new(self_param.span, self_value.as_ref().clone());
+        let self_value = match self_param.inner {
+            ParameterSelfKind::Slf => MethodSelf::Value(self_value.as_ref().clone()),
+            ParameterSelfKind::RefSlf => {
+                let Value::Simple(SimpleCompileValue::Reference(rf)) = self_value.as_ref() else {
+                    return Err(self
+                        .refs
+                        .diags
+                        .report_error_internal(span_call, "reference receiver binding is not a reference"));
+                };
+                MethodSelf::Reference(rf.clone(), self_type.clone())
+            }
+        };
+        let self_value = Spanned::new(self_param.span, self_value);
         let func_body = FunctionBody::FunctionBodyBlockRef { body, ret_ty };
 
         self.call_user_function(
@@ -595,12 +614,12 @@ impl CompileItemContext<'_, '_> {
         body: &Spanned<FunctionBody>,
         // args
         span_call: Span,
-        arg_self: Option<Spanned<Value>>,
+        arg_self: Option<Spanned<MethodSelf>>,
         args: CallArgs<'_, '_, '_>,
     ) -> DiagResult<ValueWithImplications> {
         let entry = StackEntry::FunctionCall(span_call);
         self.recurse(entry, |s| {
-            s.call_user_function_inner(flow, span_decl, scope_captured, params, body, arg_self, args)
+            s.call_user_function_inner(flow, span_decl, scope_captured, params, body, span_call, arg_self, args)
         })
         .flatten_err()
     }
@@ -614,7 +633,8 @@ impl CompileItemContext<'_, '_> {
         params: &ExtraList<Parameter>,
         body: &Spanned<FunctionBody>,
         // args
-        arg_self: Option<Spanned<Value>>,
+        span_call: Span,
+        arg_self: Option<Spanned<MethodSelf>>,
         args: CallArgs<'_, '_, '_>,
     ) -> DiagResult<ValueWithImplications> {
         self.refs.check_should_stop(span_decl)?;
@@ -631,19 +651,25 @@ impl CompileItemContext<'_, '_> {
         let mut params_scope = scope_captured.new_child(params_scope_span);
 
         // declare self
+        let mut reference_receiver = None;
         if let Some(arg_self) = arg_self {
-            let self_id = Spanned::new(arg_self.span, self.refs.shared.interner.push("self"));
-            let self_var = flow.var_new_immutable_init(
-                self.refs,
-                MaybeIdentifier::Identifier(self_id),
-                arg_self.span,
-                Ok(ValueWithImplications::simple(arg_self.inner)),
-            )?;
-            params_scope.declare(
-                self.refs,
-                ScopeKey::Slf(arg_self.span),
-                Ok(ScopedEntry::Named(NamedValue::Variable(self_var))),
-            );
+            let self_entry = match arg_self.inner {
+                MethodSelf::Value(value) => {
+                    let self_id = Spanned::new(arg_self.span, self.refs.shared.interner.push("self"));
+                    let self_var = flow.var_new_immutable_init(
+                        self.refs,
+                        MaybeIdentifier::Identifier(self_id),
+                        arg_self.span,
+                        Ok(ValueWithImplications::simple(value)),
+                    )?;
+                    ScopedEntry::Named(NamedValue::Variable(self_var))
+                }
+                MethodSelf::Reference(rf, ty) => {
+                    reference_receiver = Some((rf.clone(), ty));
+                    ScopedEntry::Alias(rf)
+                }
+            };
+            params_scope.declare(self.refs, ScopeKey::Slf(arg_self.span), Ok(self_entry));
         };
 
         // create parameter cursor
@@ -729,6 +755,12 @@ impl CompileItemContext<'_, '_> {
                 .with_scope(|scope, _| scope.declare_root(self.refs, MaybeIdentifier::Identifier(param_id), Ok(entry)));
         }
         args.finish(self, flow, params.span)?;
+
+        // Arguments and defaults can replace an unannotated receiver. Validate
+        // its current type after they run, before entering the method body.
+        if let Some((rf, ty)) = reference_receiver {
+            self.check_reference_receiver(flow, span_call, &rf, &ty)?;
+        }
 
         // we're done with the cursor, convert back to scope
         let scope_params = &*params_cursor.root_scope().as_scope();
